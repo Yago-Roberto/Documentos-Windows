@@ -40,7 +40,7 @@ pedidos e recebe respostas, e nunca espera um desenho. Só o desenho mais recent
 ### 5. Prova
 - [x] `DOCUMENTOS_AUTOTESTE=1` percorre as telas do executável pronto com cliques e teclas, confere o arquivo salvo e guarda
   fotos da janela, que o GitHub Actions publica como resultado.
-- [ ] GitHub Actions verde no Linux e no Windows.
+- [x] GitHub Actions verde no Linux e no Windows.
 
 ## Onde é mais fácil errar
 - Fechar com mudanças em várias abas: pergunta uma por uma, e Cancelar para tudo.
