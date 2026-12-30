@@ -90,7 +90,7 @@ pub const CLARO: Tema = Tema {
 pub const ESCURO: Tema = Tema {
     escuro: true,
     fundo: 0x000000,
-    cartao: 0x1A1A1A,
+    cartao: 0x252525,
     texto: 0xFFFFFF,
     apagado: 0xA3A3A3,
     alto: 0x303030,
@@ -432,18 +432,8 @@ pub fn para_tela(i: &Imagem) -> Option<RgbImage> {
     RgbImage::new(&i.rgb, i.w as i32, i.h as i32, enums::ColorDepth::Rgb8).ok()
 }
 
-/// O ícone da janela, com os cantos redondos.
+/// O ícone da janela, o mesmo do executável.
 pub fn icone_do_programa() -> Option<RgbImage> {
-    let m = desenho(icones::PROGRAMA, 64.0 / 72.0).ok()?;
-    let (n, raio) = (m.w as i32, 14);
-    let mut b = Vec::new();
-    for y in 0..m.h as i32 {
-        for x in 0..n {
-            let (dx, dy) = (x.min(n - 1 - x), y.min(m.h as i32 - 1 - y));
-            let a = if dx < raio && dy < raio { cobre(dx, dy, raio) } else { 1.0 };
-            b.extend(m.ponto(x as usize, y as usize));
-            b.push((a * 255.0) as u8);
-        }
-    }
-    rgba(&b, n, m.h as i32)
+    let i = image::load_from_memory(include_bytes!("../documentos.png")).ok()?.to_rgba8();
+    rgba(&i, i.width() as i32, i.height() as i32)
 }

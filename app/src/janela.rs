@@ -2265,7 +2265,7 @@ impl App {
                 let Some(t) = self.assina.as_ref().map(|a| &a.tracos).filter(|t| !t.is_empty()) else { return };
                 // Três vezes maior que na tela, para não serrilhar no papel
                 let t: Vec<Vec<_>> = t.iter().map(|l| l.iter().map(|p| (p.0 * 3.0, p.1 * 3.0)).collect()).collect();
-                let i = de_tracos(&t, (PAPEL.0 * 3.0) as u32, (PAPEL.1 * 3.0) as u32, 8.0, [0x14, 0x1E, 0x46]);
+                let i = de_tracos(&t, (PAPEL.0 * 3.0) as u32, (PAPEL.1 * 3.0) as u32, 8.0, [0x1B, 0x1D, 0x22]);
                 self.guardar_e_por(i, false);
             }
             Acao::FixarAssinatura => {

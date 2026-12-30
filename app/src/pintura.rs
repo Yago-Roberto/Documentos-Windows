@@ -12,7 +12,7 @@ use crate::aba::{Aba, Fase, Ferramenta, LARGURA_MINI, PONTO};
 use crate::bancada::Qual;
 use crate::icones::Icone;
 use crate::janela::{Acao, App, Area, CORES, FERRAMENTAS, Lugar, PAPEL, Uso};
-use crate::tela::{Cor, FORTE, LEVE, Lado, NORMAL, R, Tela, r};
+use crate::tela::{ESCURO, Cor, FORTE, LEVE, Lado, NORMAL, R, Tela, r};
 
 pub const REPOSITORIO: &str = "https://github.com/Yago-Roberto/Documentos-Windows";
 
@@ -271,15 +271,18 @@ impl App {
         y += 99.0;
 
         // Filtros por tipo, só com os tipos que existem na lista
-        let mut tipos: Vec<String> = Vec::new();
-        for e in self.recentes.iter().map(|r| extensao(&nome(&r.caminho))) {
-            if !e.is_empty() && !tipos.contains(&e) {
-                tipos.push(e);
+        let mut tipos: Vec<(usize, String)> = Vec::new();
+        for e in self.recentes.iter().map(|r| extensao(&nome(&r.caminho))).filter(|e| !e.is_empty()) {
+            match tipos.iter_mut().find(|t| t.1 == e) {
+                Some(t) => t.0 += 1,
+                None => tipos.push((1, e)),
             }
         }
+        // Os mais comuns primeiro
+        tipos.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         if tipos.len() > 1 {
             let mut cx = x;
-            let nomes: Vec<Option<String>> = std::iter::once(None).chain(tipos.into_iter().map(Some)).collect();
+            let nomes: Vec<Option<String>> = std::iter::once(None).chain(tipos.into_iter().map(|t| Some(t.1))).collect();
             for f in nomes {
                 let s = f.as_ref().map_or("Tudo".to_string(), |e| format!(".{e}"));
                 let lw = self.tela.largura(&s, NORMAL, 13.0) + 32.0;
@@ -518,8 +521,9 @@ impl App {
     }
 
     fn pintar_paginas(&mut self, i: usize) {
-        let t = self.tela.tema;
         let (m, v, duas, noturno) = (self.mesa(), self.vista(), self.pref.duas, self.pref.noturno);
+        // No modo noturno, o que fica em volta das páginas escurece junto, mesmo no tema claro
+        let t = if noturno { ESCURO } else { self.tela.tema };
         let andamento = self.em_andamento();
         let (caneta, espessura, letra) = (CORES[self.cores[1]].1, self.espessura, self.letra);
         self.tela.redondo(m, 26.0, t.mesa);
@@ -558,7 +562,7 @@ impl App {
             if a.busca.aberta {
                 for (n, x) in a.busca.acertos.iter().enumerate().filter(|(_, x)| x.pagina == *p) {
                     for f in &x.faixas {
-                        let (c, alfa) = if n == a.busca.atual { (0xF08A00, 105) } else { (0xFFD54A, 95) };
+                        let (c, alfa) = if n == a.busca.atual { (0xFF8A00, 105) } else { (0xFFC400, 95) };
                         self.tela.veu(a.na_tela(q, em_volta(f)), c, alfa);
                     }
                 }
@@ -624,11 +628,11 @@ impl App {
             self.pintar_painel(i, m, atual);
             draw::pop_clip();
         }
-        self.tela.aparar(m, 26.0, t.fundo);
+        self.tela.aparar(m, 26.0, self.tela.tema.fundo);
     }
 
     fn pintar_painel(&mut self, i: usize, m: R, atual: usize) {
-        let t = self.tela.tema;
+        let t = if self.pref.noturno { ESCURO } else { self.tela.tema };
         if self.pref.painel == 'm' {
             for p in self.abas[i].minis_visiveis(&m) {
                 let a = &mut self.abas[i];
@@ -904,11 +908,11 @@ impl App {
         self.tela.contornado(p, 12.0, 0xFFFFFF, t.linha, 1.0);
         self.area(p, Acao::Nada, "papel");
         if !desenhou {
-            self.tela.escrever("Desenhe a assinatura aqui", p.cx(), p.cy(), NORMAL, 14.0, 0x8A8A8A, Lado::Centro);
+            self.tela.escrever("Desenhe a assinatura aqui", p.cx(), p.cy(), NORMAL, 14.0, 0x6B717B, Lado::Centro);
         }
         for l in self.assina.iter().flat_map(|a| &a.tracos) {
             let l: Vec<_> = l.iter().map(|q| (p.x + q.0, p.y + q.1)).collect();
-            self.tela.traco(&l, 2.7, 0x141E46);
+            self.tela.traco(&l, 2.7, 0x1B1D22);
         }
         let y = a.pe() - 62.0;
         let k = self.botao(a.x + 20.0, y, 40.0, "Usar imagem…", Some(Icone::Imagem), Estilo::Simples, Acao::AssinaturaImagem, "");

@@ -52,9 +52,9 @@ impl Qual {
             Qual::Ler => "Reconhecer texto",
             Qual::Assinar => "Assinar",
             Qual::Formulario => "Preencher formulário",
-            Qual::Senha => "Senha",
-            Qual::Tarjar => "Tarjar",
-            Qual::Renomear => "Renomear em lote",
+            Qual::Senha => "Pôr ou tirar senha",
+            Qual::Tarjar => "Tarjar trechos",
+            Qual::Renomear => "Renomear arquivos",
         }
     }
 
@@ -69,7 +69,7 @@ impl Qual {
             Qual::Ler => "Buscar e copiar em páginas digitalizadas",
             Qual::Assinar => "Desenhar ou importar a assinatura",
             Qual::Formulario => "Campos, caixas e listas",
-            Qual::Senha => "Pôr ou tirar a senha de um PDF",
+            Qual::Senha => "Proteger um PDF, ou fazer uma cópia sem a senha",
             Qual::Tarjar => "Apagar de vez um trecho do arquivo",
             Qual::Renomear => "Trocar o nome de muitos arquivos de uma vez",
         }
@@ -768,15 +768,15 @@ impl Bancada {
                 r.push(c);
             }
             Qual::Organizar => {
-                r.push(vec![texto("Arraste uma página para mudar a ordem. Clique nela para girar ou excluir.")]);
+                r.push(vec![texto("Arraste uma página para mudar a ordem. Clique nela para girar ou apagar.")]);
                 if let Some(i) = self.tocada {
                     r.push(vec![
                         Bloco::Titulo(format!("Página {} de {}", i + 1, self.ordem.len())),
                         Bloco::Botoes(vec![
-                            (Icone::Voltar, "Mover para antes", m(Mudar::Antes)),
-                            (Icone::Avancar, "Mover para depois", m(Mudar::Depois)),
+                            (Icone::Esquerda, "Mover para antes", m(Mudar::Antes)),
+                            (Icone::Direita, "Mover para depois", m(Mudar::Depois)),
                             (Icone::Girar, "Girar", m(Mudar::Girar)),
-                            (Icone::Lixo, "Excluir a página", m(Mudar::ApagarPagina)),
+                            (Icone::Lixo, "Apagar a página", m(Mudar::ApagarPagina)),
                         ]),
                     ]);
                 }
@@ -1090,7 +1090,7 @@ fn protegido(f: impl FnOnce() -> Feito) -> Feito {
 /// A mensagem para a linha de um arquivo. Nas ferramentas não existe "Salvar como".
 pub fn motivo(e: &Erro) -> String {
     match e {
-        Erro::Senha => "Tem senha. Tire a senha antes, na ferramenta Senha.".into(),
+        Erro::Senha => "Tem senha. Tire a senha antes, em Pôr ou tirar senha.".into(),
         e => e.to_string().replace(" ou use Salvar como", "").replace("Use Salvar como.", "Escolha outra pasta."),
     }
 }

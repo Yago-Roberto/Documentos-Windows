@@ -38,7 +38,8 @@ pub enum Icone {
     Renomear,
     Girar,
     Voltar,
-    Avancar,
+    Esquerda,
+    Direita,
 }
 
 fn tracos(i: Icone) -> &'static [Traco] {
@@ -194,10 +195,14 @@ fn tracos(i: Icone) -> &'static [Traco] {
             ("M12.936,7.244 L15.721,5.294 L13.771,2.509", 1.6),
         ],
         Icone::Voltar => &[
+            ("M19,12 H5.5", 1.6),
+            ("M11,6.25 L5.25,12 L11,17.75", 1.6),
+        ],
+        Icone::Esquerda => &[
             ("M18,12 H6.25", 1.6),
             ("M9.361,8.889 L6.25,12 L9.361,15.111", 1.6),
         ],
-        Icone::Avancar => &[
+        Icone::Direita => &[
             ("M6,12 H17.75", 1.6),
             ("M14.639,15.111 L17.75,12 L14.639,8.889", 1.6),
         ],
@@ -215,11 +220,3 @@ pub fn svg(i: Icone) -> String {
     }
     s + "</svg>"
 }
-
-/// O ícone do programa, sem o fundo arredondado.
-pub const PROGRAMA: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='72' height='72' viewBox='0 0 72 72'><rect width='72' height='72' fill='#262628'/>\
-    <g transform='translate(-18 -18)' fill='#fff'>\
-    <path d='M33.56,38.70C33.56,36.89 34.71,35.92 36.34,36.16L38.76,36.59L38.76,71.90L36.34,72.32C34.71,72.56 33.56,71.54 33.56,69.84z' fill-opacity='0.55'/>\
-    <path d='M40.39,35.74C40.39,33.80 41.66,32.72 43.48,33.02L47.59,33.80L47.59,74.68L43.48,75.53C41.66,75.77 40.39,74.68 40.39,72.75z' fill-opacity='0.75'/>\
-    <path d='M49.22,33.56C49.22,31.45 50.73,30.30 52.79,30.72L64.28,33.14L64.76,39.12C65.01,42.75 66.58,44.81 70.08,45.17L74.50,46.14L74.50,70.45C74.50,72.14 73.71,73.11 72.14,73.47L52.79,77.46C50.73,77.82 49.22,76.62 49.22,74.56z' fill-opacity='1'/>\
-    <path d='M66.21,34.05L74.20,43.96L70.21,43.12C67.79,42.75 66.70,41.42 66.58,39.12z' fill-opacity='0.75'/></g></svg>";
