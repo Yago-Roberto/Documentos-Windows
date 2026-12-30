@@ -1,0 +1,4 @@
+target/
+motores/
+*.log
+.DS_Store

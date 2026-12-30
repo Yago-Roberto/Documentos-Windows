@@ -1,0 +1,19 @@
+[package]
+name = "nucleo"
+description = "Núcleo do Documentos para Windows: PDF, fotos e reconhecimento de texto, sem telas."
+license.workspace = true
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# AGPL-3.0. Vem do repositório porque desfazer e refazer ainda não saíram na versão publicada (0.8.0).
+# Sem Tesseract: o reconhecimento de texto usa os modelos PP-OCRv6.
+mupdf = { git = "https://github.com/messense/mupdf-rs", rev = "cd69658c042692a58484dd64be6bec6c925bdaa6", default-features = false, features = [
+    "xps", "svg", "cbz", "img", "html", "epub", "brotli", "base14-fonts", "system-fonts",
+] }
+# Carrega a onnxruntime oficial da Microsoft em tempo de execução, sem baixar nada ao compilar.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24"] }
+# AGPL-3.0. HEIC e AVIF sem depender de extensão da Microsoft Store.
+heic = { version = "0.2", features = ["backend-rust", "av1"] }

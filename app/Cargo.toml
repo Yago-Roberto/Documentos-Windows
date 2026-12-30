@@ -1,0 +1,21 @@
+[package]
+name = "documentos"
+description = "Documentos para Windows: leitor, editor e conversor de PDF."
+license.workspace = true
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# A janela fica atrás de uma opção para que `cargo test` não precise do FLTK.
+gui = ["dep:fltk"]
+
+[dependencies]
+nucleo = { path = "../nucleo" }
+fltk = { version = "1.5", optional = true, features = ["no-pango", "no-images", "static-msvcrt"] }
+
+[[bin]]
+name = "documentos"
+path = "src/main.rs"
+required-features = ["gui"]

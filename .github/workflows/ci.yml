@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Dependências do MuPDF
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev
+      - name: Modelos e biblioteca do OCR
+        run: ./scripts/motores.sh
+      - name: Testes
+        run: cargo test --release --locked
+
+  windows:
+    # É aqui que os motores são provados: o programa só existe para Windows.
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      ALVO: x86_64-pc-windows-msvc
+    steps:
+      - name: Linhas do MuPDF sem CRLF
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Modelos e biblioteca do OCR
+        shell: bash
+        run: ./scripts/motores.sh
+      - name: Testes
+        run: cargo test --release --locked --target ${{ env.ALVO }}
+      - name: Compilar a janela
+        run: cargo build --release --locked --target ${{ env.ALVO }} -p documentos --features gui
+      - name: Montar a pasta portátil, com espaço e acento no caminho
+        shell: pwsh
+        run: |
+          $d = "$env:RUNNER_TEMP/Pasta com ação/Documentos"
+          New-Item -ItemType Directory -Force "$d/motores" | Out-Null
+          Copy-Item "target/$env:ALVO/release/documentos.exe" $d
+          Copy-Item motores/onnxruntime.dll, motores/deteccao.onnx, motores/leitura.onnx "$d/motores"
+          "PASTA=$d" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Get-ChildItem -Recurse $d | Format-Table Length, Name
+      - name: O executável não pede o Visual C++ Redistributable
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -find "VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe" | Select-Object -First 1
+          $dep = & $vs /dependents "$env:PASTA/documentos.exe"
+          $dep
+          if ($dep -match "vcruntime|msvcp|ucrtbase|api-ms-win-crt") { Write-Error "o executável depende do Visual C++"; exit 1 }
+      - name: Autoteste da janela
+        timeout-minutes: 5
+        shell: pwsh
+        # É um programa de janela: chamado direto, o PowerShell não espera ele terminar.
+        run: |
+          $env:DOCUMENTOS_AUTOTESTE = "1"
+          $p = Start-Process -FilePath "$env:PASTA/documentos.exe" -Wait -PassThru -NoNewWindow -RedirectStandardOutput saida.txt -RedirectStandardError erros.txt
+          Get-Content -Encoding utf8 saida.txt, erros.txt
+          if (-not (Select-String -Path saida.txt -Pattern "AUTOTESTE: tudo certo" -Quiet)) { Write-Error "o autoteste não chegou ao fim"; exit 1 }
+          exit $p.ExitCode

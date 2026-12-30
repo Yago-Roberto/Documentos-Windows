@@ -1,1 +1,35 @@
-# Documentos-Windows
+# Documentos para Windows
+
+Leitor, editor e conversor de PDF para Windows, sem instalação e sem internet. É a versão para PC do
+[Documentos](https://github.com/Yago-Roberto/Documentos), do Android, e cuida do PDF e dos arquivos que o Office e o AutoCAD
+não abrem.
+
+**Situação:** em construção. Por enquanto existe só a prova dos motores: uma janela que mostra a primeira página de um
+arquivo. O que o programa vai fazer está no [desenho](docs/superpowers/specs/2026-12-30-documentos-windows-design.md).
+
+## Compilar
+
+Precisa do Rust, do Python 3 e do LLVM (libclang). No Windows, também do Visual Studio com as ferramentas de C++.
+
+```sh
+./scripts/motores.sh          # modelos do OCR e ONNX Runtime, com SHA-256 conferido (no Windows, pelo Git Bash)
+cargo test --release          # núcleo
+cargo build --release -p documentos --features gui   # janela
+```
+
+O programa procura a pasta `motores` ao lado do executável.
+
+## Estrutura
+
+- `nucleo/`: PDF (`pdf.rs`), fotos HEIC e AVIF (`foto.rs`) e reconhecimento de texto (`ocr.rs`), sem telas.
+- `app/`: a janela, em FLTK.
+
+O comportamento foi copiado do Documentos para Android no commit `d9c09de`.
+
+## Licença
+
+Copyright (C) 2026 Yago Roberto Reis Costa. O código deste repositório está sob a GNU GPL versão 3 ou posterior; ver
+[`LICENSE`](LICENSE).
+
+O programa inclui o MuPDF, a ligação dele para Rust (`mupdf`) e o decodificador `heic`, que são AGPL-3.0. Quem distribui o
+programa, modificado ou não, precisa oferecer o código-fonte completo.
