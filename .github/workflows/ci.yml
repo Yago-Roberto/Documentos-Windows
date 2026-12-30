@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 jobs:
@@ -115,3 +116,27 @@ jobs:
         with:
           name: fotos
           path: ${{ runner.temp }}/fotos
+
+  publicar:
+    # Só numa tag de versão, e só depois de tudo provado nos dois sistemas
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Documentos-Windows-*
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "a tag $GITHUB_REF_NAME não é a versão $v"; exit 1; }
+          (cd Documentos-Windows-portatil && zip -qr "$GITHUB_WORKSPACE/Documentos-$v-portatil.zip" Documentos)
+          mv "Documentos-Windows-instalador/Documentos-$v-instalador.exe" .
+          sha256sum "Documentos-$v-instalador.exe" "Documentos-$v-portatil.zip" | tee SHA256.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Documentos $v" --notes-file "docs/versoes/$v.md" "Documentos-$v-instalador.exe" "Documentos-$v-portatil.zip" SHA256.txt
