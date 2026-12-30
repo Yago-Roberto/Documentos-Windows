@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::OnceLock;
 
+use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 use crate::conv::re;
@@ -269,6 +270,55 @@ impl TextoDaPagina {
         // "fazê-lo", "usá-la": o acento no fim só fica assim antes do pronome
         let pronome = um.ends_with(|c| "áâêéíîôó".contains(c)) && matches!(dois.as_str(), "lo" | "la" | "los" | "las");
         palavras.contains(&format!("{um}{dois}")) || (!palavras.contains(&format!("{um}-{dois}")) && !pronome)
+    }
+
+    /// Onde [procurado] aparece, sem diferenciar maiúsculas nem acentos. Acha também o que está dividido entre duas linhas.
+    pub fn buscar(&self, procurado: &str) -> Vec<Range<usize>> {
+        let simples = |c: char| [c].into_iter().nfkd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect::<Vec<_>>();
+        let alvo: Vec<char> = procurado.split_whitespace().collect::<Vec<_>>().join(" ").chars().flat_map(simples).collect();
+        if alvo.is_empty() {
+            return Vec::new();
+        }
+        let mut achados = Vec::new();
+        // O hífen do fim da linha pode ser da palavra ou só da quebra: procura dos dois jeitos
+        for juntar in [false, true] {
+            let mut t: Vec<(char, usize)> = Vec::new();
+            let mut hifen = false;
+            for l in &self.linhas {
+                let quebra = t.last().filter(|u| matches!(u.0, '-' | '\u{AD}' | '\u{2010}')).is_some();
+                hifen |= quebra;
+                if quebra && juntar {
+                    t.pop();
+                } else if !quebra {
+                    t.push((' ', l.inicio));
+                }
+                for (k, letra) in self.letras.iter().enumerate().take(l.fim).skip(l.inicio) {
+                    match letra.c {
+                        c if c.is_whitespace() => t.push((' ', k)),
+                        c => t.extend(simples(c).into_iter().map(|c| (c, k))),
+                    }
+                }
+                while t.last().is_some_and(|u| u.0 == ' ') {
+                    t.pop();
+                }
+            }
+            t.dedup_by(|b, a| a.0 == ' ' && b.0 == ' ');
+            let mut i = 0;
+            while i + alvo.len() <= t.len() {
+                if t[i..].iter().zip(&alvo).all(|(a, b)| a.0 == *b) {
+                    achados.push(t[i].1..t[i + alvo.len() - 1].1 + 1);
+                    i += alvo.len();
+                } else {
+                    i += 1;
+                }
+            }
+            if !hifen {
+                break;
+            }
+        }
+        achados.sort_by_key(|r| (r.start, r.end));
+        achados.dedup();
+        achados
     }
 
     /// Os quatro cantos de cada trecho de linha entre as duas posições, na ordem de [`Letra::cantos`].

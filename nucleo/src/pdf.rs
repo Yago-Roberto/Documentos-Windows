@@ -5,9 +5,11 @@
 use std::path::Path;
 
 use mupdf::document_writer::DocumentWriter;
-use mupdf::{Colorspace, Document, Matrix};
+use mupdf::pdf::{Encryption, PdfDocument, PdfWriteOptions};
+use mupdf::{Colorspace, Document, Matrix, Outline, TextPageFlags};
 
-use crate::{Erro, Imagem};
+use crate::selecao::{Letra, LinhaTexto, TextoDaPagina};
+use crate::{Erro, Imagem, aviso};
 
 /// Folha A4 em pontos.
 pub const A4: (f32, f32) = (595.0, 842.0);
@@ -33,7 +35,11 @@ pub fn abrir_com_senha(p: &Path, senha: &str) -> Result<Document, Erro> {
 }
 
 /// O MuPDF tenta consertar um arquivo danificado e às vezes devolve um documento sem nenhuma página.
-fn conferir(d: Document) -> Result<Document, Erro> {
+fn conferir(mut d: Document) -> Result<Document, Erro> {
+    // Livro não tem folha: esta cabe na janela e tem letra de tamanho confortável
+    if d.is_reflowable()? {
+        d.layout(420.0, 680.0, 11.0)?;
+    }
     match d.page_count() {
         Ok(n) if n > 0 => Ok(d),
         Ok(_) => Err(Erro::NaoAbre("ele não tem nenhuma página".into())),
@@ -72,4 +78,102 @@ pub fn html_para_pdf(html: &str, saida: &Path, deitada: bool) -> Result<(), Erro
     }
     g.close()?;
     Ok(())
+}
+
+/// Largura e altura de cada página, em pontos.
+pub fn tamanhos(d: &Document) -> Result<Vec<(f32, f32)>, Erro> {
+    (0..d.page_count()?)
+        .map(|i| {
+            let b = d.load_page(i)?.bounds()?;
+            Ok((b.width().max(1.0), b.height().max(1.0)))
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemSumario {
+    pub titulo: String,
+    pub pagina: Option<usize>,
+    pub nivel: usize,
+}
+
+/// O sumário em ordem de leitura. Documento sem sumário, ou com um estragado, devolve a lista vazia.
+pub fn sumario(d: &Document) -> Vec<ItemSumario> {
+    fn andar(l: Vec<Outline>, nivel: usize, r: &mut Vec<ItemSumario>) {
+        for o in l {
+            r.push(ItemSumario { titulo: o.title, pagina: o.dest.map(|x| x.loc.page_number as usize), nivel });
+            andar(o.down, nivel + 1, r);
+        }
+    }
+    let mut r = Vec::new();
+    andar(d.outlines().unwrap_or_default(), 0, &mut r);
+    r
+}
+
+/// O texto da página letra por letra, para selecionar e buscar.
+pub fn letras(d: &Document, pagina: i32) -> Result<TextoDaPagina, Erro> {
+    let t = d.load_page(pagina)?.to_text_page(TextPageFlags::empty())?;
+    let (mut letras, mut linhas) = (Vec::new(), Vec::new());
+    for (bloco, b) in t.blocks().enumerate() {
+        for l in b.lines() {
+            let inicio = letras.len();
+            letras.extend(l.chars().map(|c| {
+                let q = c.quad();
+                let cantos = [q.ul.x, q.ul.y, q.ur.x, q.ur.y, q.ll.x, q.ll.y, q.lr.x, q.lr.y];
+                Letra { c: c.char().unwrap_or('\u{FFFD}'), cantos }
+            }));
+            if letras.len() > inicio {
+                let dir = l.dir();
+                linhas.push(LinhaTexto { inicio, fim: letras.len(), dx: dir.x, dy: dir.y, bloco });
+            }
+        }
+    }
+    Ok(TextoDaPagina::novo(letras, linhas))
+}
+
+/// O texto de todas as páginas, com uma linha em branco entre elas.
+pub fn texto(d: &Document) -> Result<String, Erro> {
+    let mut s = String::new();
+    for i in 0..d.page_count()? {
+        s += &d.load_page(i)?.to_text_page(TextPageFlags::empty())?.to_text()?;
+        s.push('\n');
+    }
+    Ok(s)
+}
+
+/// Um trecho achado: a página e os cantos de cada pedaço de linha, na ordem de [`Letra::cantos`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Acerto {
+    pub pagina: usize,
+    pub faixas: Vec<[f32; 8]>,
+}
+
+/// Procura em todas as páginas, sem diferenciar maiúsculas nem acentos.
+pub fn buscar(d: &Document, procurado: &str, progresso: &mut dyn FnMut(usize, usize) -> bool) -> Result<Vec<Acerto>, Erro> {
+    let n = d.page_count()?;
+    let mut r = Vec::new();
+    for i in 0..n {
+        if !progresso(i as usize, n as usize) {
+            return Err(Erro::Cancelado);
+        }
+        let t = letras(d, i)?;
+        r.extend(t.buscar(procurado).into_iter().map(|x| Acerto { pagina: i as usize, faixas: t.faixas(x) }));
+    }
+    Ok(r)
+}
+
+/// Opções para gravar um arquivo novo: sem objetos soltos e compactado. A senha, se houver, fica.
+pub(crate) fn opcoes() -> PdfWriteOptions {
+    let mut o = PdfWriteOptions::default();
+    o.set_garbage_level(2).set_compress(true).set_encryption(Encryption::Keep);
+    o
+}
+
+/// Abre o arquivo para uma ferramenta, como PDF. O que não é PDF é convertido na memória.
+pub fn abrir_como_pdf(p: &Path) -> Result<PdfDocument, Erro> {
+    let d = match abrir(p) {
+        Err(Erro::Senha) => return aviso("Este arquivo tem senha. Tire a senha em Ferramentas e tente de novo."),
+        d => d?,
+    };
+    if d.is_pdf() { Ok(PdfDocument::try_from(d)?) } else { Ok(d.convert_to_pdf(0, -1, 0)?) }
 }

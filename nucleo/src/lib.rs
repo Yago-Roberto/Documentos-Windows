@@ -3,14 +3,19 @@
 //! Núcleo do Documentos para Windows, sem telas.
 
 pub mod arquivo;
+pub mod assinatura;
 pub mod conv;
+pub mod editor;
+pub mod ferramentas;
 pub mod foto;
+pub mod gravar;
 pub mod metadados;
 pub mod ocr;
 pub mod pdf;
 pub mod quando;
 pub mod renomear;
 pub mod selecao;
+pub mod tarja;
 
 use std::fmt;
 
