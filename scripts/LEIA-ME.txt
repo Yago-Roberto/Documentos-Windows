@@ -1,0 +1,16 @@
+Documentos para Windows
+
+Não precisa instalar. Extraia a pasta inteira para onde quiser e abra o documentos.exe.
+A pasta "motores" precisa ficar ao lado dele: é ela que reconhece texto em fotos e páginas digitalizadas.
+
+Na primeira vez, o Windows pode mostrar "O Windows protegeu o computador", porque o programa não tem assinatura
+digital. Clique em "Mais informações" e em "Executar assim mesmo".
+
+Precisa do Windows 10 ou 11 de 64 bits. Funciona sem internet, e nenhum arquivo sai do seu computador.
+Os recentes e as preferências ficam em %APPDATA%\Documentos.
+
+Para remover, tire o Documentos do "Abrir com", na tela Sobre, se tiver acrescentado, e apague a pasta.
+
+Copyright (C) 2026 Yago Roberto Reis Costa. Programa livre sob a GNU GPL versão 3 ou posterior (LICENCA.txt),
+sem nenhuma garantia. As licenças dos componentes estão em LICENCAS.txt.
+Código-fonte desta versão: https://github.com/Yago-Roberto/Documentos-Windows/tree/COMMIT

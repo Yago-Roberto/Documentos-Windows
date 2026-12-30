@@ -532,6 +532,17 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     }
     p.clicar(&Acao::Ir(Lugar::Sobre))?;
     p.foto("sobre")?;
+    if crate::win::no_abrir_com() == Some((false, false)) {
+        p.clicar(&Acao::AbrirCom(true))?;
+        if crate::win::no_abrir_com() != Some((true, true)) {
+            return falha("o programa não entrou no \"Abrir com\"");
+        }
+        p.foto("no abrir com")?;
+        p.clicar(&Acao::AbrirCom(false))?;
+        if crate::win::no_abrir_com() != Some((false, false)) {
+            return falha("o programa não saiu do \"Abrir com\"");
+        }
+    }
     let unica = guardado::Janela::unica(&pastas)?.ok_or(Erro::Falhou("a janela única já tinha dono".into()))?;
     entregar(&pastas, std::slice::from_ref(&pdf))?;
     if unica.receber() != Some(vec![pdf]) {

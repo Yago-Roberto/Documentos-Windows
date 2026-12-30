@@ -4,10 +4,17 @@ Leitor, editor e conversor de PDF para Windows, sem instalação e sem internet.
 [Documentos](https://github.com/Yago-Roberto/Documentos), do Android, e cuida do PDF e dos arquivos que o Office e o AutoCAD
 não abrem.
 
-**Situação:** em construção. A janela já lê e edita: abas, busca, marca-texto, caneta, texto, assinatura, formulários,
-tarja e impressão. As ferramentas juntam, dividem, organizam, comprimem, reconhecem texto, põem e tiram senha e renomeiam em
-lote, e o conversor troca o formato de vários arquivos de uma vez. O que o programa faz está no
+**Situação:** versão de teste. Lê e edita: abas, busca, marca-texto, caneta, texto, assinatura, formulários, tarja e impressão.
+As ferramentas juntam, dividem, organizam, comprimem, reconhecem texto, põem e tiram senha e renomeiam em lote, e o conversor
+troca o formato de vários arquivos de uma vez. O que o programa faz está no
 [desenho](docs/superpowers/specs/2026-12-30-documentos-windows-design.md).
+
+## Baixar
+
+Entre no GitHub com a sua conta, abra a última execução verde em
+[Actions](https://github.com/Yago-Roberto/Documentos-Windows/actions) e baixe `Documentos-Windows-portatil`. Extraia a pasta e
+abra o `documentos.exe`. Precisa do Windows 10 ou 11 de 64 bits. O Windows avisa que o programa não tem assinatura digital: clique
+em "Mais informações" e em "Executar assim mesmo".
 
 ## Compilar
 

@@ -375,6 +375,26 @@ impl App {
         if !self.recentes.is_empty() {
             self.botao(x + k + 8.0, y + 10.0, 40.0, "Limpar recentes", None, Estilo::Simples, Acao::LimparRecentes, "");
         }
+        y += 66.0;
+        if crate::janela::licencas().is_some() {
+            self.botao(x - 18.0, y, 40.0, "Licenças dos componentes", None, Estilo::Simples, Acao::Licencas, "");
+            y += 44.0;
+        }
+        if let Some((esta, daqui)) = crate::win::no_abrir_com() {
+            y += 18.0;
+            self.tela.escrever("Abrir com", x, y + 8.0, FORTE, 15.0, t.texto, Lado::Esquerda);
+            let s = match (esta, daqui) {
+                (false, _) => "Acrescenta o Documentos à lista do \"Abrir com\" do Windows. Os programas padrão não mudam.",
+                (true, true) => "O Documentos está na lista do \"Abrir com\". Tire antes de apagar a pasta do programa.",
+                _ => "O \"Abrir com\" aponta para outra pasta. Acrescente de novo para usar esta cópia.",
+            };
+            y += 24.0;
+            y += self.tela.paragrafo(s, x, y, largura, NORMAL, 14.0, t.apagado, true) + 10.0;
+            let k = if daqui { 0.0 } else { self.botao(x, y, 40.0, "Acrescentar", None, Estilo::Primario, Acao::AbrirCom(true), "") + 8.0 };
+            if esta {
+                self.botao(x + k, y, 40.0, "Tirar", None, Estilo::Simples, Acao::AbrirCom(false), "");
+            }
+        }
         self.altura = y + self.rolagem + 80.0;
     }
 

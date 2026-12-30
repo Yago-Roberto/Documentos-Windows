@@ -46,6 +46,11 @@ jobs:
           New-Item -ItemType Directory -Force "$d/motores" | Out-Null
           Copy-Item "target/$env:ALVO/release/documentos.exe" $d
           Copy-Item motores/onnxruntime.dll, motores/deteccao.onnx, motores/leitura.onnx "$d/motores"
+          Copy-Item LICENSE "$d/LICENCA.txt"
+          python scripts/licencas.py "$d/LICENCAS.txt"
+          if ($LASTEXITCODE) { exit 1 }
+          (Get-Content -Raw -Encoding utf8 scripts/LEIA-ME.txt).Replace("COMMIT", $env:GITHUB_SHA) | Set-Content -Encoding utf8 "$d/LEIA-ME.txt"
+          "PACOTE=$env:RUNNER_TEMP/Pasta com ação" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "PASTA=$d" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           Get-ChildItem -Recurse $d | Format-Table Length, Name
       - name: O executável não pede o Visual C++ Redistributable
@@ -66,6 +71,12 @@ jobs:
           Get-Content -Encoding utf8 saida.txt, erros.txt
           if (-not (Select-String -Path saida.txt -Pattern "AUTOTESTE: tudo certo" -Quiet)) { Write-Error "o autoteste não chegou ao fim"; exit 1 }
           exit $p.ExitCode
+      - name: O pacote portátil
+        uses: actions/upload-artifact@v4
+        with:
+          name: Documentos-Windows-portatil
+          path: ${{ env.PACOTE }}
+          if-no-files-found: error
       - name: Fotos da janela
         if: always()
         uses: actions/upload-artifact@v4

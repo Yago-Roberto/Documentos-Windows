@@ -42,6 +42,17 @@ const MAIOR_TEXTO: u64 = 30 << 20;
 pub const CORES: [(&str, u32); 6] =
     [("Amarelo", 0xFFD54A), ("Verde", 0x6FD38F), ("Azul", 0x2F6FE0), ("Vermelho", 0xD1386A), ("Roxo", 0x8E5BD8), ("Preto", 0x1B1D22)];
 
+/// Os tipos que o programa lê, para o "Abrir com" do Windows.
+pub const TIPOS: [&str; 31] = [
+    "pdf", "xps", "oxps", "epub", "mobi", "fb2", "cbz", "cbt", "svg", "md", "markdown", "html", "htm", "csv", "tsv", "json", "txt", "log", "srt", "vtt",
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif",
+];
+
+/// O arquivo com as licenças dos componentes, que fica ao lado do programa.
+pub fn licencas() -> Option<PathBuf> {
+    std::env::current_exe().ok().map(|e| e.with_file_name("LICENCAS.txt")).filter(|p| p.exists())
+}
+
 /// Tamanho da área para desenhar a assinatura.
 pub const PAPEL: (f32, f32) = (520.0, 200.0);
 
@@ -125,6 +136,9 @@ pub enum Acao {
     PararESair,
     DesfazerNomes,
     AbrirGerado(PathBuf),
+    /// Entra no "Abrir com" do Windows, ou sai.
+    AbrirCom(bool),
+    Licencas,
 }
 
 /// Para que serve o campo de digitar que está na tela.
@@ -2348,6 +2362,19 @@ impl App {
                     self.abrir(&p);
                 } else if !win::abrir_fora(p.as_os_str()) {
                     self.avisar("O Windows não tem um programa para este arquivo.");
+                }
+            }
+            Acao::AbrirCom(true) => match win::entrar_no_abrir_com(&TIPOS) {
+                Ok(()) => self.avisar("O Documentos entrou no \"Abrir com\" do Windows"),
+                Err(e) => self.avisar(format!("O Windows não deixou mudar o \"Abrir com\": {e}")),
+            },
+            Acao::AbrirCom(false) => {
+                win::sair_do_abrir_com(&TIPOS);
+                self.avisar("O Documentos saiu do \"Abrir com\" do Windows");
+            }
+            Acao::Licencas => {
+                if let Some(p) = licencas() {
+                    self.abrir(&p);
                 }
             }
             Acao::Acrescentar | Acao::PastaInteira | Acao::Destino(true) => {}
