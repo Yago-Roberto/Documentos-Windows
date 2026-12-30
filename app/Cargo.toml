@@ -13,7 +13,13 @@ gui = ["dep:fltk"]
 
 [dependencies]
 nucleo = { path = "../nucleo" }
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 fltk = { version = "1.5", optional = true, features = ["no-pango", "no-images", "static-msvcrt"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[lib]
+name = "guardado"
+path = "src/guardado.rs"
 
 [[bin]]
 name = "documentos"

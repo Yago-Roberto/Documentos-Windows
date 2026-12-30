@@ -106,13 +106,36 @@ pub fn pdf_com_texto(
 }
 
 /// Um TIFF de fax ou de scanner pode ter uma folha em cada quadro, e o leitor de imagens só vê a primeira.
-fn varias_folhas(p: &Path) -> bool {
+pub(crate) fn varias_folhas(p: &Path) -> bool {
     matches!(extensao(&nome(p)).as_str(), "tif" | "tiff") && abrir_sem_senha(p).and_then(|d| Ok(d.page_count()?)).is_ok_and(|n| n > 1)
 }
 
-fn da_imagem(p: &Path) -> Result<PdfDocument, Erro> {
+pub(crate) fn da_imagem(p: &Path) -> Result<PdfDocument, Erro> {
     let b = imagem::para_pdf(std::fs::read(p)?)?;
     album(1, |_| Ok(b.clone()), false, &mut |_, _| true)
+}
+
+/// Texto, página web, tabela ou legenda diagramados em folhas, para ler e imprimir.
+pub fn folhas(entrada: &Path) -> Result<Document, Erro> {
+    let arquivo = nome(entrada);
+    let Some(origem) = origem(&arquivo) else {
+        return aviso("Este tipo de arquivo não pode ser aberto.");
+    };
+    let motores = Motores::em(Path::new(""));
+    let op = Opcoes { ocr: false, ..Default::default() };
+    let mut andar = |_, _, _| true;
+    let mut c = Conversao {
+        entrada,
+        origem,
+        alvo: "pdf",
+        nome: String::new(),
+        pasta: Path::new(""),
+        op: &op,
+        motores: &motores,
+        andar: &mut andar,
+        feitos: Vec::new(),
+    };
+    c.paginado()
 }
 
 struct Conversao<'a> {

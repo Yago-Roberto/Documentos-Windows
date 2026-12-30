@@ -57,7 +57,11 @@ impl Editor {
     pub fn abrir(p: &Path, senha: &str) -> Result<Editor, Erro> {
         let marca = Marca::de(p);
         let bytes = std::fs::read(p).map_err(|e| Erro::NaoAbre(e.to_string()))?;
-        let mut doc = PdfDocument::from_copied_bytes(&bytes).map_err(|e| Erro::NaoAbre(e.to_string()))?;
+        Ok(Editor { marca, ..Editor::dos_bytes(&bytes, p, senha)? })
+    }
+
+    fn dos_bytes(bytes: &[u8], p: &Path, senha: &str) -> Result<Editor, Erro> {
+        let mut doc = PdfDocument::from_copied_bytes(bytes).map_err(|e| Erro::NaoAbre(e.to_string()))?;
         if doc.needs_password()? && !doc.authenticate(senha)? {
             return Err(Erro::Senha);
         }
@@ -65,7 +69,7 @@ impl Editor {
             return Err(Erro::NaoAbre("ele não tem nenhuma página".into()));
         }
         doc.enable_journal()?;
-        Ok(Editor { doc, senha: senha.into(), passos: Vec::new(), valem: 0, ultimo: 0, salvo: 0, caminho: p.into(), marca })
+        Ok(Editor { doc, senha: senha.into(), passos: Vec::new(), valem: 0, ultimo: 0, salvo: 0, caminho: p.into(), marca: Marca::de(p) })
     }
 
     fn operacao<T>(
@@ -307,6 +311,18 @@ impl Editor {
         })
     }
 
+    /// Onde estão os campos de formulário da página, para a tela realçar.
+    pub fn campos(&self, pagina: usize) -> Result<Vec<Rect>, Erro> {
+        let p = self.doc.load_pdf_page(pagina as i32)?;
+        Ok(p.widgets().filter(|w| !w.is_readonly().unwrap_or(true)).filter_map(|w| w.annotation().bounds().ok()).collect())
+    }
+
+    /// O retângulo de uma anotação achada por [`Editor::anotacao_em`].
+    pub fn caixa_da_anotacao(&self, pagina: usize, indice: usize) -> Result<Option<Rect>, Erro> {
+        let p = self.doc.load_pdf_page(pagina as i32)?;
+        Ok(p.annotations().nth(indice).map(|a| a.bounds()).transpose()?)
+    }
+
     pub fn pode_desfazer(&self) -> bool {
         self.valem > 0
     }
@@ -388,6 +404,20 @@ impl Editor {
         self.salvo = self.versao();
         self.marca = Marca::de(destino);
         Ok(())
+    }
+
+    /// Grava um arquivo novo com as [areas] tarjadas. O que está aberto não muda e continua podendo ser salvo.
+    pub fn tarjado(&self, areas: &[(usize, Rect)], destino: &Path) -> Result<PathBuf, Erro> {
+        let mut b = Vec::new();
+        let mut o = opcoes();
+        o.set_garbage_level(0);
+        self.doc.write_to_with_options(&mut b, o)?;
+        let mut c = Editor::dos_bytes(&b, &self.caminho, &self.senha)?;
+        drop(b);
+        for (pagina, area) in areas {
+            c.tarjar(*pagina, *area)?;
+        }
+        c.salvar_copia(destino, false)
     }
 
     /// Grava uma cópia num arquivo novo, sem mudar o que está aberto. [sem_senha] serve para imprimir.

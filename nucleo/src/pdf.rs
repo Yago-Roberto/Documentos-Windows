@@ -34,7 +34,7 @@ pub fn abrir_com_senha(p: &Path, senha: &str) -> Result<Document, Erro> {
 }
 
 /// O MuPDF tenta consertar um arquivo danificado e às vezes devolve um documento sem nenhuma página.
-fn conferir(mut d: Document) -> Result<Document, Erro> {
+pub(crate) fn conferir(mut d: Document) -> Result<Document, Erro> {
     // Livro não tem folha: esta cabe na janela e tem letra de tamanho confortável
     if d.is_reflowable()? {
         d.layout(420.0, 680.0, 11.0)?;

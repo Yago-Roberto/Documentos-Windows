@@ -11,6 +11,11 @@ use unicode_normalization::char::is_combining_mark;
 
 use crate::conv::re;
 
+/// O texto em minúsculas e sem acentos, para comparar.
+pub fn simples(t: &str) -> String {
+    t.nfkd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
+}
+
 /// Uma letra da página. [cantos]: alto esquerdo, alto direito, baixo esquerdo e baixo direito, em pontos.
 #[derive(Debug, Clone)]
 pub struct Letra {
@@ -274,7 +279,7 @@ impl TextoDaPagina {
 
     /// Onde [procurado] aparece, sem diferenciar maiúsculas nem acentos. Acha também o que está dividido entre duas linhas.
     pub fn buscar(&self, procurado: &str) -> Vec<Range<usize>> {
-        let simples = |c: char| [c].into_iter().nfkd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect::<Vec<_>>();
+        let simples = |c: char| simples(&String::from(c)).chars().collect::<Vec<_>>();
         let alvo: Vec<char> = procurado.split_whitespace().collect::<Vec<_>>().join(" ").chars().flat_map(simples).collect();
         if alvo.is_empty() {
             return Vec::new();

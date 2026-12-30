@@ -19,6 +19,33 @@ pub fn transparente(b: &RgbaImage) -> bool {
     b.pixels().filter(|p| p[3] < 128).count() > (b.width() * b.height()) as usize / 10
 }
 
+/// A assinatura desenhada com o mouse, em tinta [cor]. Os pontos e a [espessura] estão em pontos da imagem de [w] por [h].
+pub fn de_tracos(tracos: &[Vec<(f32, f32)>], w: u32, h: u32, espessura: f32, cor: [u8; 3]) -> RgbaImage {
+    let mut b = RgbaImage::from_pixel(w, h, Rgba([cor[0], cor[1], cor[2], 0]));
+    let raio = espessura / 2.0;
+    for t in tracos {
+        let fim = t.last().copied();
+        for ((ax, ay), (bx, by)) in t.iter().copied().zip(t.iter().copied().skip(1).chain(fim)) {
+            let (dx, dy) = (bx - ax, by - ay);
+            let folga = raio + 1.0;
+            let faixa = |a: f32, b: f32, max: u32| ((a.min(b) - folga).max(0.0) as u32, ((a.max(b) + folga).max(0.0) as u32 + 1).min(max));
+            let ((x0, x1), (y0, y1)) = (faixa(ax, bx, w), faixa(ay, by, h));
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let (px, py) = (x as f32 + 0.5 - ax, y as f32 + 0.5 - ay);
+                    let n = dx * dx + dy * dy;
+                    let k = if n > 0.0 { ((px * dx + py * dy) / n).clamp(0.0, 1.0) } else { 0.0 };
+                    let d = ((px - k * dx).powi(2) + (py - k * dy).powi(2)).sqrt();
+                    let a = ((raio + 0.5 - d).clamp(0.0, 1.0) * 255.0) as u8;
+                    let p = b.get_pixel_mut(x, y);
+                    p[3] = p[3].max(a);
+                }
+            }
+        }
+    }
+    b
+}
+
 /// Deixa só a tinta. O filtro iguala a luz do papel e o leva ao branco; depois, cada ponto vira a cor da tinta com a
 /// transparência que, sobre branco, dá a mesma cor de antes.
 fn tirar_papel(b: &mut RgbaImage) {

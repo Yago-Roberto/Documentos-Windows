@@ -61,7 +61,14 @@ jobs:
         # É um programa de janela: chamado direto, o PowerShell não espera ele terminar.
         run: |
           $env:DOCUMENTOS_AUTOTESTE = "1"
+          $env:DOCUMENTOS_FOTOS = "$env:RUNNER_TEMP/fotos"
           $p = Start-Process -FilePath "$env:PASTA/documentos.exe" -Wait -PassThru -NoNewWindow -RedirectStandardOutput saida.txt -RedirectStandardError erros.txt
           Get-Content -Encoding utf8 saida.txt, erros.txt
           if (-not (Select-String -Path saida.txt -Pattern "AUTOTESTE: tudo certo" -Quiet)) { Write-Error "o autoteste não chegou ao fim"; exit 1 }
           exit $p.ExitCode
+      - name: Fotos da janela
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fotos
+          path: ${{ runner.temp }}/fotos

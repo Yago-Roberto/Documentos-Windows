@@ -12,6 +12,7 @@ pub mod ferramentas;
 pub mod foto;
 pub mod gravar;
 pub mod imagem;
+pub mod leitor;
 pub mod metadados;
 pub mod ocr;
 pub mod pdf;
@@ -20,6 +21,8 @@ pub mod reconhecer;
 pub mod renomear;
 pub mod selecao;
 pub mod tarja;
+
+pub use mupdf;
 
 use std::fmt;
 

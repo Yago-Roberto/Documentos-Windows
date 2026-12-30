@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Yago Roberto Reis Costa
+//! A thread de cada documento. A janela manda pedidos e recebe respostas, e nunca espera o MuPDF.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
+
+use nucleo::editor::{Campo, Cor, Editor};
+use nucleo::leitor::{Aberto, Destino, abrir, links, lista, recorte};
+use nucleo::mupdf::{DisplayList, Rect};
+use nucleo::pdf::{Acerto, ItemSumario, letras, sumario, tamanhos};
+use nucleo::selecao::TextoDaPagina;
+use nucleo::{Erro, Imagem, conversor};
+
+/// Um desenho que a janela quer ver.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Querer {
+    Folha { pagina: usize, escala: f32 },
+    /// Um pedaço de uma página grande demais para caber inteira na memória.
+    Detalhe { pagina: usize, escala: f32, area: [i32; 4] },
+    Miniatura { pagina: usize, escala: f32 },
+}
+
+pub enum Pedido {
+    /// Há desenhos novos na lista.
+    Acordar,
+    /// O texto, os links e os campos da página.
+    Conteudo(usize),
+    /// [vez] diz a qual busca a resposta pertence.
+    Buscar { vez: u64, texto: String },
+    Marcar { pagina: usize, faixas: Vec<[f32; 8]>, cor: Cor },
+    Tinta { pagina: usize, traco: Vec<(f32, f32)>, cor: Cor, espessura: f32 },
+    Texto { pagina: usize, x: f32, y: f32, texto: String, cor: Cor, tamanho: f32 },
+    Imagem { pagina: usize, png: Vec<u8>, area: [f32; 4] },
+    Tocar { pagina: usize, x: f32, y: f32 },
+    Preencher { pagina: usize, x: f32, y: f32, valor: String },
+    Apagar { pagina: usize, indice: usize },
+    Desfazer,
+    Refazer,
+    /// Com [por_cima], salva mesmo que outro programa tenha mudado o arquivo.
+    Salvar { por_cima: bool },
+    SalvarComo(PathBuf),
+    Tarjar { areas: Vec<(usize, [f32; 4])>, destino: PathBuf },
+    /// Desenha uma página para a impressora. [lado] é o tamanho maior, em pontos da imagem.
+    Imprimir { pagina: usize, lado: f32, volta: Sender<Result<Imagem, Erro>> },
+}
+
+/// O que há sob o ponto tocado.
+pub enum Tocado {
+    Nada,
+    Campo(Campo),
+    /// [area] é esquerda, alto, direita e baixo.
+    Anotacao { indice: usize, area: [f32; 4] },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Situacao {
+    /// Muda a cada edição: um desenho de uma versão antiga precisa ser refeito.
+    pub versao: u64,
+    pub alterado: bool,
+    pub pode_desfazer: bool,
+    pub pode_refazer: bool,
+}
+
+pub struct Conteudo {
+    pub pagina: usize,
+    pub versao: u64,
+    pub texto: TextoDaPagina,
+    pub links: Vec<([f32; 4], Destino)>,
+    pub campos: Vec<[f32; 4]>,
+}
+
+pub enum Resposta {
+    Abriu { tamanhos: Vec<(f32, f32)>, sumario: Vec<ItemSumario>, pdf: bool },
+    NaoAbriu(Erro),
+    Desenho { querer: Querer, versao: u64, imagem: Imagem },
+    Conteudo(Conteudo),
+    Achados { vez: u64, acertos: Vec<Acerto>, fim: bool },
+    Mudou(Situacao),
+    Tocado { pagina: usize, x: f32, y: f32, o_que: Tocado },
+    Salvou(PathBuf),
+    /// Outro programa mexeu no arquivo.
+    MudouNoDisco,
+    NaoSalvou(Erro),
+    Tarjou(Result<PathBuf, Erro>),
+    Falhou(Erro),
+    /// Tamanho em bytes de um dos recentes.
+    Tamanho(PathBuf, u64),
+}
+
+/// O lado da janela. Quando é solto, a thread termina sozinha.
+pub struct Motor {
+    pedidos: Sender<Pedido>,
+    fila: Arc<Mutex<Vec<Querer>>>,
+}
+
+impl Motor {
+    /// Abre o arquivo numa thread nova. [avisar] recebe as respostas, fora da thread da janela.
+    pub fn abrir(caminho: PathBuf, senha: String, folhas: bool, avisar: impl Fn(Resposta) + Send + 'static) -> Motor {
+        let (pedidos, recebe) = channel();
+        let fila = Arc::new(Mutex::new(Vec::new()));
+        let f = fila.clone();
+        let r = std::thread::Builder::new().name("documento".into()).stack_size(32 << 20).spawn(move || {
+            let avisar = Arc::new(avisar);
+            let a = avisar.clone();
+            let feito = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let aberto = if folhas { conversor::folhas(&caminho).map(Aberto::Outro) } else { abrir(&caminho, &senha) };
+                match aberto.and_then(|d| Oficina::nova(d, f, &*a)) {
+                    Ok(mut o) => o.trabalhar(&recebe),
+                    Err(e) => a(Resposta::NaoAbriu(e)),
+                }
+            }));
+            if feito.is_err() {
+                avisar(Resposta::NaoAbriu(Erro::Falhou("este arquivo não pôde ser lido até o fim".into())));
+            }
+        });
+        if let Err(e) = r {
+            eprintln!("a thread do documento não começou: {e}");
+        }
+        Motor { pedidos, fila }
+    }
+
+    pub fn pedir(&self, p: Pedido) {
+        let _ = self.pedidos.send(p);
+    }
+
+    /// Troca a lista de desenhos: o que a janela não quer mais deixa de ser feito.
+    pub fn querer(&self, l: Vec<Querer>) {
+        if let Ok(mut f) = self.fila.lock()
+            && *f != l
+        {
+            *f = l;
+            drop(f);
+            self.pedir(Pedido::Acordar);
+        }
+    }
+}
+
+struct Oficina<'a> {
+    doc: Aberto,
+    fila: Arc<Mutex<Vec<Querer>>>,
+    avisar: &'a dyn Fn(Resposta),
+    versao: u64,
+    /// As últimas páginas lidas, prontas para desenhar em outro tamanho.
+    listas: Vec<(usize, u64, DisplayList)>,
+    busca: Option<(u64, String, usize)>,
+    paginas: usize,
+}
+
+fn retangulo(a: [f32; 4]) -> Rect {
+    Rect::new(a[0], a[1], a[2], a[3])
+}
+
+fn cantos(r: Rect) -> [f32; 4] {
+    [r.x0, r.y0, r.x1, r.y1]
+}
+
+impl<'a> Oficina<'a> {
+    fn nova(doc: Aberto, fila: Arc<Mutex<Vec<Querer>>>, avisar: &'a dyn Fn(Resposta)) -> Result<Self, Erro> {
+        let t = tamanhos(&doc)?;
+        let paginas = t.len();
+        avisar(Resposta::Abriu { tamanhos: t, sumario: sumario(&doc), pdf: matches!(doc, Aberto::Pdf(_)) });
+        Ok(Oficina { doc, fila, avisar, versao: 0, listas: Vec::new(), busca: None, paginas })
+    }
+
+    fn trabalhar(&mut self, recebe: &Receiver<Pedido>) {
+        loop {
+            match recebe.try_recv() {
+                Ok(p) => {
+                    self.atender(p);
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Empty) => {}
+            }
+            let proximo = self.fila.lock().ok().and_then(|mut f| (!f.is_empty()).then(|| f.remove(0)));
+            if let Some(q) = proximo {
+                // Uma página estragada fica em branco e não impede as outras
+                if let Ok(imagem) = self.desenhar(q) {
+                    (self.avisar)(Resposta::Desenho { querer: q, versao: self.versao, imagem });
+                }
+            } else if self.busca.is_some() {
+                self.buscar_uma();
+            } else {
+                match recebe.recv() {
+                    Ok(p) => self.atender(p),
+                    Err(_) => return,
+                }
+            }
+        }
+    }
+
+    fn lista(&mut self, pagina: usize) -> Result<&DisplayList, Erro> {
+        let i = match self.listas.iter().position(|l| l.0 == pagina && l.1 == self.versao) {
+            Some(i) => i,
+            None => {
+                let l = lista(&self.doc, pagina)?;
+                let v = self.versao;
+                self.listas.retain(|l| l.1 == v);
+                if self.listas.len() >= 6 {
+                    self.listas.remove(0);
+                }
+                self.listas.push((pagina, v, l));
+                self.listas.len() - 1
+            }
+        };
+        Ok(&self.listas[i].2)
+    }
+
+    fn inteira(&mut self, pagina: usize, escala: f32) -> Result<Imagem, Erro> {
+        let b = self.doc.load_page(pagina as i32)?.bounds()?;
+        let area = [
+            (b.x0 * escala).round() as i32,
+            (b.y0 * escala).round() as i32,
+            (b.width() * escala).round() as i32,
+            (b.height() * escala).round() as i32,
+        ];
+        recorte(self.lista(pagina)?, escala, area)
+    }
+
+    fn desenhar(&mut self, q: Querer) -> Result<Imagem, Erro> {
+        match q {
+            Querer::Folha { pagina, escala } | Querer::Miniatura { pagina, escala } => self.inteira(pagina, escala),
+            Querer::Detalhe { pagina, escala, area } => recorte(self.lista(pagina)?, escala, area),
+        }
+    }
+
+    fn buscar_uma(&mut self) {
+        let Some((vez, texto, i)) = &mut self.busca else { return };
+        let (vez, i_agora) = (*vez, *i);
+        *i += 1;
+        let fim = *i >= self.paginas;
+        let acertos = match letras(&self.doc, i_agora as i32) {
+            Ok(t) => t.buscar(texto).into_iter().map(|x| Acerto { pagina: i_agora, faixas: t.faixas(x) }).collect(),
+            Err(_) => Vec::new(),
+        };
+        if fim {
+            self.busca = None;
+        }
+        if fim || !acertos.is_empty() {
+            (self.avisar)(Resposta::Achados { vez, acertos, fim });
+        }
+    }
+
+    fn conteudo(&self, pagina: usize) -> Result<Conteudo, Erro> {
+        let campos = match &self.doc {
+            Aberto::Pdf(e) => e.campos(pagina).unwrap_or_default().into_iter().map(cantos).collect(),
+            Aberto::Outro(_) => Vec::new(),
+        };
+        Ok(Conteudo {
+            pagina,
+            versao: self.versao,
+            texto: letras(&self.doc, pagina as i32)?,
+            links: links(&self.doc, pagina).unwrap_or_default(),
+            campos,
+        })
+    }
+
+    /// Faz uma mudança e conta à janela como o documento ficou.
+    fn mudar(&mut self, f: impl FnOnce(&mut Editor) -> Result<(), Erro>) {
+        let Aberto::Pdf(e) = &mut self.doc else { return };
+        let r = f(e);
+        self.versao += 1;
+        self.contar();
+        if let Err(e) = r {
+            (self.avisar)(Resposta::Falhou(e));
+        }
+    }
+
+    fn contar(&self) {
+        if let Aberto::Pdf(e) = &self.doc {
+            (self.avisar)(Resposta::Mudou(Situacao {
+                versao: self.versao,
+                alterado: e.alterado(),
+                pode_desfazer: e.pode_desfazer(),
+                pode_refazer: e.pode_refazer(),
+            }));
+        }
+    }
+
+    fn tocar(&mut self, pagina: usize, x: f32, y: f32) -> Result<Tocado, Erro> {
+        let Aberto::Pdf(e) = &mut self.doc else { return Ok(Tocado::Nada) };
+        if let Some(c) = e.tocar_campo(pagina, x, y)? {
+            if c == Campo::Alternado {
+                self.versao += 1;
+                self.contar();
+            }
+            return Ok(Tocado::Campo(c));
+        }
+        let Some(indice) = e.anotacao_em(pagina, x, y)? else { return Ok(Tocado::Nada) };
+        Ok(e.caixa_da_anotacao(pagina, indice)?.map_or(Tocado::Nada, |r| Tocado::Anotacao { indice, area: cantos(r) }))
+    }
+
+    fn salvar(&mut self, f: impl FnOnce(&mut Editor) -> Result<(), Erro>) {
+        let Aberto::Pdf(e) = &mut self.doc else { return };
+        let r = match f(e) {
+            Ok(()) => Resposta::Salvou(e.caminho.clone()),
+            Err(x) => Resposta::NaoSalvou(x),
+        };
+        self.contar();
+        (self.avisar)(r);
+    }
+
+    fn atender(&mut self, p: Pedido) {
+        match p {
+            Pedido::Acordar => {}
+            Pedido::Conteudo(i) => {
+                if let Ok(c) = self.conteudo(i) {
+                    (self.avisar)(Resposta::Conteudo(c));
+                }
+            }
+            Pedido::Buscar { vez, texto } => self.busca = (!texto.trim().is_empty() && self.paginas > 0).then_some((vez, texto, 0)),
+            Pedido::Marcar { pagina, faixas, cor } => self.mudar(|e| e.marcar(pagina, &faixas, cor)),
+            Pedido::Tinta { pagina, traco, cor, espessura } => self.mudar(|e| e.tinta(pagina, &[traco], cor, espessura, 1.0)),
+            Pedido::Texto { pagina, x, y, texto, cor, tamanho } => self.mudar(|e| e.texto(pagina, x, y, &texto, cor, tamanho)),
+            Pedido::Imagem { pagina, png, area } => self.mudar(|e| e.imagem(pagina, &png, retangulo(area))),
+            Pedido::Preencher { pagina, x, y, valor } => self.mudar(|e| e.preencher_campo(pagina, x, y, &valor)),
+            Pedido::Apagar { pagina, indice } => self.mudar(|e| e.apagar_anotacao(pagina, indice)),
+            Pedido::Desfazer => self.mudar(Editor::desfazer),
+            Pedido::Refazer => self.mudar(Editor::refazer),
+            Pedido::Tocar { pagina, x, y } => match self.tocar(pagina, x, y) {
+                Ok(o_que) => (self.avisar)(Resposta::Tocado { pagina, x, y, o_que }),
+                Err(e) => (self.avisar)(Resposta::Falhou(e)),
+            },
+            Pedido::Salvar { por_cima } => {
+                if !por_cima && matches!(&self.doc, Aberto::Pdf(e) if e.mudou_no_disco()) {
+                    (self.avisar)(Resposta::MudouNoDisco);
+                } else {
+                    self.salvar(Editor::salvar);
+                }
+            }
+            Pedido::SalvarComo(d) => self.salvar(|e| e.salvar_como(&d)),
+            Pedido::Tarjar { areas, destino } => {
+                if let Aberto::Pdf(e) = &self.doc {
+                    let areas: Vec<_> = areas.into_iter().map(|(p, a)| (p, retangulo(a))).collect();
+                    (self.avisar)(Resposta::Tarjou(e.tarjado(&areas, &destino)));
+                }
+            }
+            Pedido::Imprimir { pagina, lado, volta } => {
+                let r = tamanho(&self.doc, pagina).and_then(|(w, h)| self.inteira(pagina, lado / w.max(h)));
+                let _ = volta.send(r);
+            }
+        }
+    }
+}
+
+fn tamanho(d: &Aberto, pagina: usize) -> Result<(f32, f32), Erro> {
+    let b = d.load_page(pagina as i32)?.bounds()?;
+    Ok((b.width().max(1.0), b.height().max(1.0)))
+}
