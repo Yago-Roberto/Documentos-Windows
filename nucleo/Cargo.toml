@@ -17,3 +17,16 @@ mupdf = { git = "https://github.com/messense/mupdf-rs", rev = "cd69658c042692a58
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24"] }
 # AGPL-3.0. HEIC e AVIF sem depender de extensão da Microsoft Store.
 heic = { version = "0.2", features = ["backend-rust", "av1"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+fancy-regex = "0.22.0"
+encoding_rs = "0.8.44"
+unicode-normalization = "0.1.26"
+base64 = "0.23.1"
+crc32fast = "1.5.6"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+webp = { version = "0.3.1", default-features = false }
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+kamadak-exif = "0.6.2"
+
+[dev-dependencies]
+roxmltree = "0.21.3"

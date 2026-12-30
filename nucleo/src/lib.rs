@@ -2,9 +2,15 @@
 // Copyright (C) 2026 Yago Roberto Reis Costa
 //! Núcleo do Documentos para Windows, sem telas.
 
+pub mod arquivo;
+pub mod conv;
 pub mod foto;
+pub mod metadados;
 pub mod ocr;
 pub mod pdf;
+pub mod quando;
+pub mod renomear;
+pub mod selecao;
 
 use std::fmt;
 
@@ -17,6 +23,10 @@ pub enum Erro {
     NaoAbre(String),
     /// A operação falhou; o texto vem do motor.
     Falhou(String),
+    /// Mensagem pronta para mostrar como está.
+    Aviso(String),
+    /// A pessoa cancelou.
+    Cancelado,
 }
 
 impl fmt::Display for Erro {
@@ -25,15 +35,31 @@ impl fmt::Display for Erro {
             Erro::Senha => write!(f, "Este arquivo tem senha."),
             Erro::NaoAbre(m) => write!(f, "Não foi possível abrir este arquivo: {m}"),
             Erro::Falhou(m) => write!(f, "Não foi possível concluir: {m}"),
+            Erro::Aviso(m) => write!(f, "{m}"),
+            Erro::Cancelado => write!(f, "Cancelado."),
         }
     }
 }
 
 impl std::error::Error for Erro {}
 
+/// Erro com uma mensagem pronta para a pessoa.
+pub(crate) fn aviso<T>(m: impl Into<String>) -> Result<T, Erro> {
+    Err(Erro::Aviso(m.into()))
+}
+
 impl From<mupdf::Error> for Erro {
     fn from(e: mupdf::Error) -> Self {
         Erro::Falhou(e.to_string())
+    }
+}
+
+impl From<zip::result::ZipError> for Erro {
+    fn from(e: zip::result::ZipError) -> Self {
+        match e {
+            zip::result::ZipError::Io(e) => e.into(),
+            _ => Erro::Aviso("O arquivo está danificado.".into()),
+        }
     }
 }
 
