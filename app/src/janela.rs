@@ -7,6 +7,8 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -23,12 +25,14 @@ use nucleo::assinatura::{de_tracos, preparar, transparente};
 use nucleo::conv::texto::decodificar;
 use nucleo::editor::Campo;
 use nucleo::leitor::{Destino, Tipo, tipo};
+use nucleo::reconhecer::Motores;
 use nucleo::{Erro, Imagem, imagem};
 
 use crate::aba::{Aba, Fase, Ferramenta, PONTO, Posta};
 use guardado::{self, Pastas, Preferencias, Recente};
+use crate::bancada::{self, Bancada, Estado, Ficha, Mudar, Novidade, Qual, Tarefa};
 use crate::icones::Icone;
-use crate::motor::{Motor, Pedido, Resposta, Tocado};
+use crate::motor::{Motor, Pedido, Querer, Resposta, Tocado};
 use crate::tela::{CLARO, ESCURO, FIXA, NORMAL, R, Tela, cor, para_tela, r};
 use crate::win;
 
@@ -45,6 +49,8 @@ pub const PAPEL: (f32, f32) = (520.0, 200.0);
 pub enum Lugar {
     Recentes,
     Sobre,
+    Ferramentas,
+    Bancada(Qual),
     /// O documento com este número.
     Documento(u64),
 }
@@ -104,6 +110,21 @@ pub enum Acao {
     AbrirFora,
     Site(&'static str),
     Sair,
+    /// Vai para uma ferramenta; as que usam o editor pedem o arquivo antes.
+    Ferramenta(Qual),
+    /// Leva um arquivo para uma ferramenta.
+    Levar(Qual, PathBuf),
+    Mudar(Mudar),
+    Acrescentar,
+    PastaInteira,
+    TrocarDestino,
+    /// Escolhe outra pasta, ou volta à de cada original.
+    Destino(bool),
+    Comecar,
+    Parar,
+    PararESair,
+    DesfazerNomes,
+    AbrirGerado(PathBuf),
 }
 
 /// Para que serve o campo de digitar que está na tela.
@@ -117,6 +138,8 @@ pub enum Uso {
     Escrever { pagina: usize, x: f32, y: f32 },
     /// Campo de formulário.
     Preencher { pagina: usize, x: f32, y: f32, varias: bool },
+    /// Campo das opções de uma ferramenta.
+    Ficha(Ficha),
 }
 
 pub enum Evento {
@@ -130,6 +153,8 @@ pub enum Evento {
     Digitou,
     /// Enter ou Esc no campo de digitar.
     Terminou(bool),
+    /// Tab no campo de digitar; com Shift, o campo anterior.
+    Seguinte(bool),
     Fechar,
 }
 
@@ -170,6 +195,8 @@ enum Arraste {
     Posta { dx: f32, dy: f32 },
     Tamanho,
     Assinatura,
+    /// Uma página em Organizar.
+    Folha { de: usize, x: f32, y: f32, andou: bool },
     /// Apertou sem arrastar ainda: pode virar um toque.
     Toque { x: f32, y: f32 },
 }
@@ -191,6 +218,13 @@ pub struct App {
     /// Quantas áreas são da tela de baixo; as outras estão por cima dela.
     pub base: usize,
     pub em_cima: bool,
+    /// A parte da tela que uma lista rolada ocupa, enquanto ela é desenhada.
+    pub corte: Option<R>,
+    pub bancadas: HashMap<Qual, Bancada>,
+    pub tarefa: Option<Tarefa>,
+    novidades: Receiver<(Qual, Novidade)>,
+    contar: Sender<(Qual, Novidade)>,
+    sair_ao_parar: bool,
     /// Tamanho em bytes dos recentes que ainda existem.
     pub tamanhos: HashMap<PathBuf, u64>,
     pub mouse: (f32, f32),
@@ -274,6 +308,7 @@ impl App {
 
         let fila: Fila = Rc::default();
         let (responder, respostas) = channel();
+        let (contar, novidades) = channel();
         let recentes = guardado::ler_recentes(&pastas);
         let eu = Rc::new(RefCell::new(App {
             tela,
@@ -290,6 +325,12 @@ impl App {
             areas: Vec::new(),
             base: 0,
             em_cima: false,
+            corte: None,
+            bancadas: HashMap::new(),
+            tarefa: None,
+            novidades,
+            contar,
+            sair_ao_parar: false,
             tamanhos: HashMap::new(),
             mouse: (-1.0, -1.0),
             parado: Instant::now(),
@@ -358,7 +399,9 @@ impl App {
                     Evento::Tecla { tecla: app::event_key(), ctrl, shift: app::is_event_shift() }
                 },
                 Event::Paste => Evento::Largaram(app::event_text()),
-                Event::Focus | Event::Unfocus | Event::DndEnter | Event::DndDrag | Event::DndLeave | Event::DndRelease => return true,
+                // Mostra em cima de que ferramenta o arquivo vai cair
+                Event::DndEnter | Event::DndDrag | Event::DndRelease => Evento::Moveu { x, y },
+                Event::Focus | Event::Unfocus | Event::DndLeave => return true,
                 _ => return false,
             };
             f.borrow_mut().push_back(novo);
@@ -391,6 +434,7 @@ impl App {
             }
             let varias = c.get_type::<InputType>() == InputType::Multiline;
             match app::event_key() {
+                Key::Tab if !varias => f.borrow_mut().push_back(Evento::Seguinte(app::is_event_shift())),
                 Key::Escape => f.borrow_mut().push_back(Evento::Terminou(false)),
                 Key::Enter | Key::KPEnter if !varias || app::is_event_ctrl() => f.borrow_mut().push_back(Evento::Terminou(true)),
                 _ => return false,
@@ -452,8 +496,11 @@ impl App {
             self.tela.mudar(esc, tema);
             self.vestir();
             win::barra_de_titulo(self.janela.raw_handle() as _, tema.escuro);
-            for a in &mut self.abas {
+            for a in self.abas.iter_mut().chain(self.bancadas.values_mut().filter_map(|b| b.folhas.as_mut())) {
                 a.esquecer_desenhos();
+            }
+            for b in self.bancadas.values_mut() {
+                (b.previa, b.giradas) = (None, HashMap::new());
             }
             self.sujo = true;
         }
@@ -466,7 +513,12 @@ impl App {
     }
 
     pub fn largura_menu(&self) -> f32 {
-        if matches!(self.lugar, Lugar::Documento(_)) { 60.0 } else { 204.0 }
+        let curto = match self.lugar {
+            Lugar::Documento(_) => true,
+            Lugar::Bancada(_) | Lugar::Ferramentas => self.tamanho().0 < 980.0,
+            _ => false,
+        };
+        if curto { 60.0 } else { 204.0 }
     }
 
     /// A área das páginas, com o painel do lado.
@@ -586,6 +638,14 @@ impl App {
             }
         }
         self.lugar = l;
+        self.dialogo = None;
+        self.rolagem = 0.0;
+        if let Some(b) = self.bancadas.get_mut(&Qual::Senha).filter(|_| l != Lugar::Bancada(Qual::Senha)) {
+            b.esquecer_senha();
+        }
+        if let Lugar::Bancada(q) = l {
+            self.bancadas.entry(q).or_insert_with(|| Bancada::nova(q));
+        }
         self.lista = None;
         self.foco = None;
         let texto = self.aba().and_then(|a| a.texto.clone());
@@ -671,6 +731,10 @@ impl App {
 
     /// Fecha as abas com mudanças uma por uma e termina o programa.
     fn sair(&mut self) {
+        if let Some(t) = &self.tarefa {
+            let texto = format!("{} ainda não terminou. O que já ficou pronto continua salvo.", t.qual.titulo());
+            return self.dizer("Parar e sair?", texto, vec![("Continuar aqui", Acao::Voltar), ("Parar e sair", Acao::PararESair)]);
+        }
         self.saindo = true;
         if let Some(id) = self.abas.iter().find(|a| a.situacao.alterado).map(|a| a.id) {
             return self.fechar_aba(id);
@@ -694,6 +758,7 @@ impl App {
         self.largar_campo(true);
         self.campo.set_type(match uso {
             Uso::Senha(_) => InputType::Secret,
+            Uso::Ficha(f) if f.secreta() => InputType::Secret,
             Uso::Escrever { .. } | Uso::Preencher { varias: true, .. } => InputType::Multiline,
             _ => InputType::Normal,
         });
@@ -743,6 +808,11 @@ impl App {
                 self.rolagem = 0.0;
             }
             Some(Uso::Busca) => self.buscar(v),
+            Some(Uso::Ficha(f)) => {
+                if let Some(b) = self.bancada() {
+                    b.escrever(f, v);
+                }
+            }
             _ => {}
         }
         self.sujo = true;
@@ -866,14 +936,339 @@ impl App {
         self.sujo = true;
     }
 
+    // ---------- Ferramentas e conversor ----------
+
+    pub fn bancada(&mut self) -> Option<&mut Bancada> {
+        let Lugar::Bancada(q) = self.lugar else { return None };
+        self.sujo = true;
+        Some(self.bancadas.entry(q).or_insert_with(|| Bancada::nova(q)))
+    }
+
+    /// A ferramenta da frente está trabalhando.
+    pub fn ocupada(&self) -> bool {
+        self.tarefa.as_ref().is_some_and(|t| self.lugar == Lugar::Bancada(t.qual))
+    }
+
+    /// Abre uma ferramenta com arquivos. Uma pasta vale pelos arquivos dentro dela.
+    pub fn levar(&mut self, q: Qual, l: Vec<PathBuf>) {
+        let mut arquivos = Vec::new();
+        for p in l {
+            let p = std::path::absolute(&p).unwrap_or(p);
+            if p.is_dir() {
+                let mut dentro: Vec<PathBuf> = std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+                dentro.retain(|p| q.aceita(p) && !nome(p).starts_with('.') && !matches!(nome(p).to_lowercase().as_str(), "desktop.ini" | "thumbs.db"));
+                dentro.sort();
+                arquivos.extend(dentro);
+            } else {
+                arquivos.push(p);
+            }
+        }
+        if q.no_editor() {
+            let Some(p) = arquivos.into_iter().next() else { return };
+            if !q.aceita(&p) {
+                return self.avisar("Aqui só entram PDFs.");
+            }
+            self.abrir(&p);
+            if let Some(a) = self.aba() {
+                a.depois = Some(q);
+            }
+            return self.comecar_no_editor();
+        }
+        self.ir(Lugar::Bancada(q));
+        if self.ocupada() {
+            return self.avisar("Espere terminar ou cancele antes.");
+        }
+        let vazia = arquivos.is_empty();
+        let recado = self.bancada().and_then(|b| b.acrescentar(arquivos));
+        if vazia {
+            self.avisar("Não há arquivos desse tipo nesta pasta.");
+        } else if let Some(m) = recado {
+            self.avisar(m);
+        }
+        self.abrir_folhas(q);
+    }
+
+    /// Dividir e Organizar mostram as páginas do arquivo escolhido.
+    fn abrir_folhas(&mut self, q: Qual) {
+        let Some(p) = self.bancadas.get(&q).filter(|b| q.paginas() && b.folhas.is_none()).and_then(|b| b.itens.first()).map(|i| i.caminho.clone()) else { return };
+        let id = self.proximo;
+        self.proximo += 1;
+        let mut a = Aba::nova(id, p.clone(), 0);
+        a.motor = Some(self.ligar(id, p, String::new()));
+        if let Some(b) = self.bancadas.get_mut(&q) {
+            b.folhas = Some(a);
+        }
+    }
+
+    fn folha_da_bancada(&mut self, q: Qual, x: Resposta) {
+        let Some(b) = self.bancadas.get_mut(&q) else { return };
+        let Some(a) = &mut b.folhas else { return };
+        match x {
+            Resposta::Abriu { tamanhos, pdf, .. } => {
+                b.ordem = (0..tamanhos.len()).map(|i| (i, 0)).collect();
+                (a.tamanhos, a.pdf, a.fase) = (tamanhos, pdf, Fase::Pronta);
+            }
+            Resposta::NaoAbriu(e) => {
+                a.fase = Fase::Erro(bancada::motivo(&e));
+                a.motor = None;
+            }
+            Resposta::Desenho { querer, versao, imagem } => a.chegou(querer, versao, imagem, false),
+            _ => return,
+        }
+        self.sujo = true;
+    }
+
+    /// Larga na tela o que foi solto na janela.
+    pub fn largaram(&mut self, l: Vec<PathBuf>) {
+        if self.coberto() {
+            return;
+        }
+        let sob = self.area_em(self.mouse.0, self.mouse.1).map(|i| self.areas[i].acao.clone());
+        match (self.lugar, sob) {
+            (Lugar::Ferramentas, Some(Acao::Ferramenta(q))) => self.levar(q, l),
+            (Lugar::Bancada(q), _) => self.levar(q, l),
+            _ => l.iter().for_each(|p| self.abrir(p)),
+        }
+    }
+
+    /// Começa no editor a ferramenta que pediu o arquivo da frente.
+    fn comecar_no_editor(&mut self) {
+        let Some(q) = self.folhas().and_then(|a| a.depois.take()) else { return };
+        match q {
+            Qual::Assinar => self.agir(Acao::Assinar),
+            Qual::Tarjar => {
+                if self.aba().is_some_and(|a| a.ferramenta != Some(Ferramenta::Tarjar)) {
+                    self.agir(Acao::Usar(Ferramenta::Tarjar));
+                }
+                self.avisar("Arraste sobre cada trecho e depois crie o arquivo tarjado");
+            }
+            _ => self.avisar("Clique nos campos para preencher e salve no fim"),
+        }
+    }
+
+    fn campo_seguinte(&mut self, volta: bool) {
+        let Some(Uso::Ficha(f)) = self.uso else { return };
+        let Some(b) = self.bancada() else { return };
+        let l = b.fichas();
+        let Some(i) = l.iter().position(|x| *x == f) else { return };
+        let nova = l[(i + if volta { l.len() - 1 } else { 1 }) % l.len()];
+        self.agir(Acao::Digitar(Uso::Ficha(nova)));
+    }
+
+    fn rolar_bancada(&mut self, x: f32, d: f32) {
+        let coluna = self.coluna_das_opcoes().0;
+        if matches!(self.uso, Some(Uso::Ficha(_))) && x >= coluna {
+            // O campo aberto não acompanha a rolagem
+            self.largar_campo(true);
+        }
+        let Some(b) = self.bancada() else { return };
+        if x >= coluna {
+            b.rolagem_opcoes = (b.rolagem_opcoes + d).clamp(0.0, b.maximo.1);
+        } else {
+            b.rolagem = (b.rolagem + d).clamp(0.0, b.maximo.0);
+        }
+    }
+
+    /// Move a página que está sendo arrastada em Organizar.
+    fn arrastar_folha(&mut self, x: f32, y: f32) -> bool {
+        let Some(Arraste::Folha { x: x0, y: y0, andou, .. }) = &mut self.arraste else { return false };
+        *andou |= (x - *x0).abs() + (y - *y0).abs() > 5.0;
+        let h = self.tamanho().1;
+        if let Some(b) = self.bancada() {
+            // Perto da borda, a lista rola
+            let d = if y > h - 40.0 { 16.0 } else if y < 190.0 { -16.0 } else { 0.0 };
+            b.rolagem = (b.rolagem + d).clamp(0.0, b.maximo.0);
+        }
+        true
+    }
+
+    /// A página arrastada e a posição em que ela entraria agora.
+    pub fn folha_no_ar(&self, l: &[R]) -> Option<(usize, usize)> {
+        let Some(Arraste::Folha { de, andou: true, .. }) = &self.arraste else { return None };
+        let (x, y) = self.mouse;
+        let longe = |c: &R| ((c.cy() - y).abs() / c.h.max(1.0)).round() * 1e5 + (c.cx() - x).abs();
+        let (i, c) = l.iter().enumerate().min_by(|a, b| longe(a.1).total_cmp(&longe(b.1)))?;
+        Some((*de, if x > c.cx() { i + 1 } else { i }))
+    }
+
+    fn soltar_folha(&mut self, de: usize, andou: bool) {
+        self.arraste = Some(Arraste::Folha { de, x: 0.0, y: 0.0, andou });
+        let alvo = self.bancadas.get(&Qual::Organizar).and_then(|b| self.folha_no_ar(&b.celulas));
+        self.arraste = None;
+        if self.ocupada() {
+            return;
+        }
+        let Some(b) = self.bancada() else { return };
+        match alvo {
+            Some((de, k)) => b.levar(de, if k > de { k - 1 } else { k }),
+            None => b.mudar(Mudar::Tocar(de)),
+        }
+    }
+
+    fn comecar(&mut self) {
+        let Lugar::Bancada(q) = self.lugar else { return };
+        if let Some(t) = &self.tarefa {
+            let m = format!("Espere {} terminar.", t.qual.titulo());
+            return self.avisar(m);
+        }
+        let Some(b) = self.bancada().filter(|b| b.pronta()) else { return };
+        let l = b.caminhos();
+        if let Some(a) = self.abas.iter().find(|a| l.contains(&a.caminho) && (a.situacao.alterado || q == Qual::Renomear)) {
+            let (n, id) = (a.nome(), a.id);
+            let (titulo, texto) = if q == Qual::Renomear {
+                ("Feche o arquivo antes", format!("{n} está aberto numa aba. Feche a aba para trocar o nome dele."))
+            } else {
+                ("Salve o arquivo antes", format!("{n} está aberto com mudanças que ainda não foram salvas."))
+            };
+            return self.dizer(titulo, texto, vec![("Cancelar", Acao::Voltar), ("Ir para o arquivo", Acao::Ir(Lugar::Documento(id)))]);
+        }
+        let Some(b) = self.bancada() else { return };
+        b.conjunto = None;
+        for i in &mut b.itens {
+            i.estado = Estado::Espera;
+        }
+        let t = b.trabalho();
+        let parar = Arc::new(AtomicBool::new(false));
+        let (p, s) = (parar.clone(), self.contar.clone());
+        self.tarefa = Some(Tarefa { qual: q, parar, texto: "Começando".into(), feito: 0, total: 0 });
+        let motores = std::env::current_exe().map(|e| e.with_file_name("motores")).unwrap_or_default();
+        let r = std::thread::Builder::new().name("trabalho".into()).stack_size(32 << 20).spawn(move || {
+            t.fazer(&Motores::em(&motores), &p, &|n| {
+                let _ = s.send((q, n));
+                app::awake();
+            });
+        });
+        if let Err(e) = r {
+            self.tarefa = None;
+            self.avisar(format!("Não foi possível começar: {e}"));
+        }
+    }
+
+    fn novidade(&mut self, q: Qual, n: Novidade) {
+        self.sujo = true;
+        let na_frente = self.lugar == Lugar::Bancada(q);
+        let Some(b) = self.bancadas.get_mut(&q) else { return };
+        let estado = |r: Result<(Vec<PathBuf>, String), Erro>| match r {
+            Ok((l, t)) => Estado::Pronto(l, t),
+            Err(Erro::Cancelado) => Estado::Espera,
+            Err(e) => Estado::Falhou(bancada::motivo(&e)),
+        };
+        match n {
+            Novidade::Passo { texto, feito, total } => {
+                if let Some(t) = self.tarefa.as_mut().filter(|t| !t.parar.load(Ordering::Relaxed)) {
+                    (t.texto, t.feito, t.total) = (texto, feito, total);
+                }
+            }
+            Novidade::Comecou(i) => {
+                if let Some(i) = b.itens.get_mut(i) {
+                    i.estado = Estado::Andando;
+                }
+            }
+            Novidade::Item(i, r) => {
+                if let Some(i) = b.itens.get_mut(i) {
+                    i.estado = estado(r);
+                }
+            }
+            Novidade::Conjunto(r) => b.conjunto = Some(estado(r)).filter(|e| *e != Estado::Espera),
+            Novidade::Renomeou(r) => {
+                let (antes, agora) = (b.caminhos(), r.agora.clone());
+                b.renomeou(r);
+                self.recentes_mudaram(&antes, &agora);
+            }
+            Novidade::Previa(p, i) => {
+                if b.itens.first().is_some_and(|x| x.caminho == p) {
+                    b.previa = Some((p, i.as_ref().and_then(para_tela)));
+                }
+            }
+            Novidade::Dentro(de, l) => b.leu(&de, l),
+            Novidade::Acabou => {
+                let resumo = b.resumo();
+                let parou = self.tarefa.take().is_some_and(|t| t.parar.load(Ordering::Relaxed));
+                if self.sair_ao_parar {
+                    self.sair_ao_parar = false;
+                    return self.sair();
+                }
+                match resumo {
+                    _ if parou => self.avisar("Cancelado"),
+                    Some((m, _)) if !na_frente => self.avisar(format!("{}: {m}", q.titulo())),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Um arquivo renomeado continua nos recentes, com o nome novo.
+    fn recentes_mudaram(&mut self, antes: &[PathBuf], agora: &[PathBuf]) {
+        let mut mudou = false;
+        for r in &mut self.recentes {
+            if let Some(i) = antes.iter().position(|p| *p == r.caminho).filter(|i| antes[*i] != agora[*i]) {
+                r.caminho = agora[i].clone();
+                mudou = true;
+            }
+        }
+        if mudou {
+            self.guardar_recentes();
+        }
+    }
+
+    /// Começa o que a ferramenta da frente precisa para se mostrar: prévia, dados dos arquivos e páginas.
+    fn arrumar_bancada(&mut self) {
+        let Lugar::Bancada(q) = self.lugar else { return };
+        let (esc, h) = (self.tela.esc, self.tamanho().1);
+        let Some(b) = self.bancadas.get_mut(&q) else { return };
+        let ao_lado = |s: Sender<(Qual, Novidade)>, f: Box<dyn FnOnce() -> Novidade + Send>| {
+            let _ = std::thread::Builder::new().name("previa".into()).stack_size(32 << 20).spawn(move || {
+                let _ = s.send((q, f()));
+                app::awake();
+            });
+        };
+        if q == Qual::Converter
+            && let Some(p) = b.itens.first().map(|i| i.caminho.clone())
+            && b.previa.as_ref().is_none_or(|x| x.0 != p)
+        {
+            b.previa = Some((p.clone(), None));
+            ao_lado(self.contar.clone(), Box::new(move || Novidade::Previa(p.clone(), bancada::previa(&p, 144.0 * esc))));
+        }
+        if b.falta_ler() && !b.lendo {
+            b.lendo = true;
+            let l = b.caminhos();
+            ao_lado(self.contar.clone(), Box::new(move || {
+                let r = bancada::ler_dentro(&l);
+                Novidade::Dentro(l, r)
+            }));
+        }
+        if let Some(a) = b.folhas.as_mut().filter(|a| a.fase == Fase::Pronta) {
+            let vistas: Vec<usize> = b.celulas.iter().enumerate().filter(|(_, c)| c.pe() > 100.0 && c.y < h + 100.0).map(|x| x.0).collect();
+            let (Some(de), Some(ate)) = (vistas.first(), vistas.last()) else { return };
+            // Só as páginas perto da tela ficam na memória
+            let perto: Vec<usize> = b.ordem.iter().skip(de.saturating_sub(40)).take(ate - de + 81).map(|x| x.0).collect();
+            if a.minis.len() > perto.len() {
+                a.minis.retain(|i, _| perto.contains(i));
+                b.giradas.retain(|k, _| perto.contains(&k.0));
+            }
+            let falta = vistas.iter().filter_map(|i| b.ordem.get(*i)).filter(|p| !a.minis.contains_key(&p.0));
+            let l = falta.map(|p| Querer::Miniatura { pagina: p.0, escala: crate::oficina::escala_da_folha(a.tamanhos[p.0]) * esc }).collect();
+            if let Some(m) = &a.motor {
+                m.querer(l);
+            }
+        }
+    }
+
     // ---------- O que chega dos documentos ----------
 
     /// Recebe o que as threads mandaram.
     pub fn receber(&mut self) {
+        while let Ok((q, n)) = self.novidades.try_recv() {
+            self.novidade(q, n);
+        }
         while let Ok((id, x)) = self.respostas.try_recv() {
             if let Resposta::Tamanho(p, n) = x {
                 self.tamanhos.insert(p, n);
                 self.sujo = true;
+                continue;
+            }
+            if let Some(q) = self.bancadas.iter().find(|(_, b)| b.folhas.as_ref().is_some_and(|a| a.id == id)).map(|x| *x.0) {
+                self.folha_da_bancada(q, x);
                 continue;
             }
             // A aba pode ter sido fechada enquanto o documento trabalhava
@@ -892,6 +1287,9 @@ impl App {
         match x {
             Resposta::Abriu { tamanhos, sumario, pdf } => {
                 (a.tamanhos, a.sumario, a.pdf, a.fase) = (tamanhos, sumario, pdf, Fase::Pronta);
+                if na_frente {
+                    self.comecar_no_editor();
+                }
             }
             Resposta::NaoAbriu(Erro::Senha) => {
                 a.fase = Fase::Senha { errada: a.tentou_senha };
@@ -1037,6 +1435,7 @@ impl App {
             let itens = vec![
                 ("Abrir".to_string(), false, Acao::Abrir(p.clone())),
                 ("Abrir a pasta do arquivo".into(), false, Acao::PastaDe(p.clone())),
+                ("Converter…".into(), false, Acao::Levar(Qual::Converter, p.clone())),
                 ("Tirar dos recentes".into(), false, Acao::TirarRecente(p)),
             ];
             self.lista = Some(Lista { x, y, itens, rolagem: 0.0 });
@@ -1057,6 +1456,10 @@ impl App {
             if acao != Acao::Nada {
                 if !matches!(acao, Acao::Digitar(_) | Acao::Letra(_) | Acao::PorCor(_) | Acao::Proximo(_) | Acao::Confirmar) {
                     self.largar_campo(true);
+                }
+                if let (Lugar::Bancada(Qual::Organizar), Acao::Mudar(Mudar::Tocar(de))) = (self.lugar, &acao) {
+                    self.arraste = Some(Arraste::Folha { de: *de, x, y, andou: false });
+                    return None;
                 }
                 return Some(acao);
             }
@@ -1159,6 +1562,9 @@ impl App {
         let antes = self.area_em(self.mouse.0, self.mouse.1);
         self.mouse = (x, y);
         self.parado = Instant::now();
+        if self.arrastar_folha(x, y) {
+            return;
+        }
         let agora = self.area_em(x, y);
         if antes != agora {
             self.sujo = true;
@@ -1270,6 +1676,9 @@ impl App {
     fn soltou(&mut self, x: f32, y: f32) {
         let Some(arraste) = self.arraste.take() else { return };
         self.sujo = true;
+        if let Arraste::Folha { de, andou, .. } = arraste {
+            return self.soltar_folha(de, andou);
+        }
         let (v, duas) = (self.vista(), self.pref.duas);
         let (marca, caneta, espessura) = (fracoes(CORES[self.cores[0]].1), fracoes(CORES[self.cores[1]].1), self.espessura);
         let Some(a) = self.folhas() else { return };
@@ -1359,7 +1768,10 @@ impl App {
         let (v, m, duas, painel) = (self.vista(), self.mesa(), self.pref.duas, self.pref.painel);
         let ctrl = app::is_event_ctrl();
         let (dx, dy) = if app::is_event_shift() && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
-        if self.lugar == Lugar::Recentes || self.lugar == Lugar::Sobre {
+        if let Lugar::Bancada(_) = self.lugar {
+            return self.rolar_bancada(x, dy * 60.0);
+        }
+        if matches!(self.lugar, Lugar::Recentes | Lugar::Sobre | Lugar::Ferramentas) {
             let max = (self.altura - self.tamanho().1).max(0.0);
             self.rolagem = (self.rolagem + dy * 60.0).clamp(0.0, max);
             return;
@@ -1470,7 +1882,10 @@ impl App {
             });
         }
         let (v, duas) = (self.vista(), self.pref.duas);
-        if self.lugar == Lugar::Recentes {
+        if let (Lugar::Bancada(_), Key::Delete) = (self.lugar, k) {
+            return Some(Acao::Mudar(Mudar::ApagarPagina));
+        }
+        if matches!(self.lugar, Lugar::Recentes | Lugar::Ferramentas | Lugar::Bancada(_)) {
             let max = (self.altura - self.tamanho().1).max(0.0);
             let passo = match k {
                 Key::Down => 60.0,
@@ -1479,7 +1894,11 @@ impl App {
                 Key::PageUp => -400.0,
                 _ => 0.0,
             };
-            self.rolagem = (self.rolagem + passo).clamp(0.0, max);
+            if let Lugar::Bancada(_) = self.lugar {
+                self.rolar_bancada(self.mouse.0, passo);
+            } else {
+                self.rolagem = (self.rolagem + passo).clamp(0.0, max);
+            }
             return None;
         }
         let a = self.folhas()?;
@@ -1527,6 +1946,12 @@ impl App {
             return;
         }
         if self.lista.take().is_some() || self.assina.take().is_some() || self.foco.take().is_some() {
+            return;
+        }
+        if let Lugar::Bancada(q) = self.lugar {
+            if self.bancada().is_none_or(|b| b.tocada.take().is_none()) && q != Qual::Converter {
+                self.ir(Lugar::Ferramentas);
+            }
             return;
         }
         let Some(a) = self.aba() else { return };
@@ -1597,6 +2022,7 @@ impl App {
             por("Salvar como…\tCtrl+Shift+S", false, Acao::SalvarComo);
         }
         por("Imprimir…\tCtrl+P", false, Acao::Imprimir);
+        por("Converter…", false, Acao::Levar(Qual::Converter, a.caminho.clone()));
         por("Abrir a pasta do arquivo", false, Acao::AbrirPasta);
         self.lista = Some(Lista { x: w - 300.0, y: 100.0, itens: l, rolagem: 0.0 });
     }
@@ -1634,6 +2060,14 @@ impl App {
                 let valor = match &u {
                     Uso::Recentes => self.procurado.clone(),
                     Uso::Busca => self.aba().map(|a| a.busca.texto.clone()).unwrap_or_default(),
+                    Uso::Ficha(f) => {
+                        if self.ocupada() {
+                            return;
+                        }
+                        let Some(b) = self.bancada() else { return };
+                        b.tocou_no_campo(*f);
+                        b.valor(*f).to_string()
+                    }
                     _ => String::new(),
                 };
                 self.digitar(u, &valor);
@@ -1854,6 +2288,69 @@ impl App {
                 win::abrir_fora(u.as_ref());
             }
             Acao::Sair => self.sair(),
+            Acao::Ferramenta(q) => self.ir(Lugar::Bancada(q)),
+            Acao::Levar(q, p) => self.levar(q, vec![p]),
+            Acao::Mudar(m) => {
+                if self.ocupada() {
+                    return self.avisar("Espere terminar ou cancele antes.");
+                }
+                let dado = matches!(m, Mudar::Dado(_));
+                let Some(b) = self.bancada() else { return };
+                b.mudar(m);
+                let (f, v) = (b.ultima(), b.valor(b.ultima()).to_string());
+                if dado {
+                    self.digitar(Uso::Ficha(f), &v);
+                }
+            }
+            Acao::TrocarDestino => {
+                let Some(b) = self.bancada() else { return };
+                let outra = b.destino.is_some();
+                let itens = vec![
+                    ("Mesma pasta de cada original".to_string(), !outra, Acao::Destino(false)),
+                    ("Escolher outra pasta…".into(), outra, Acao::Destino(true)),
+                ];
+                self.lista = Some(Lista { x: self.mouse.0 - 260.0, y: self.mouse.1 + 14.0, itens, rolagem: 0.0 });
+            }
+            Acao::Destino(false) => {
+                if let Some(b) = self.bancada() {
+                    b.destino = None;
+                }
+            }
+            Acao::Comecar => self.comecar(),
+            Acao::Parar => {
+                if let Some(t) = &mut self.tarefa {
+                    t.parar.store(true, Ordering::Relaxed);
+                    t.texto = "Cancelando".into();
+                }
+            }
+            Acao::PararESair => {
+                self.dialogo = None;
+                match &self.tarefa {
+                    Some(t) => {
+                        t.parar.store(true, Ordering::Relaxed);
+                        self.sair_ao_parar = true;
+                    }
+                    None => self.sair(),
+                }
+            }
+            Acao::DesfazerNomes => {
+                if let Some(b) = self.bancada() {
+                    let agora = b.caminhos();
+                    let m = b.desfazer_nomes();
+                    let antes = b.caminhos();
+                    self.recentes_mudaram(&agora, &antes);
+                    self.avisar(m);
+                }
+            }
+            Acao::AbrirGerado(p) => {
+                // Uma pasta, um Word ou um Excel abrem no programa deles
+                if p.is_file() && matches!(tipo(&nome(&p), b""), Tipo::Paginas | Tipo::Texto) {
+                    self.abrir(&p);
+                } else if !win::abrir_fora(p.as_os_str()) {
+                    self.avisar("O Windows não tem um programa para este arquivo.");
+                }
+            }
+            Acao::Acrescentar | Acao::PastaInteira | Acao::Destino(true) => {}
             Acao::Nada | Acao::Escolher | Acao::SalvarComo | Acao::TarjarEm | Acao::Imprimir | Acao::AssinaturaImagem => {}
         }
     }
@@ -1873,6 +2370,7 @@ impl App {
 
     /// Prepara o próximo desenho: pede as páginas que faltam e põe os campos no lugar.
     fn arrumar(&mut self) {
+        self.arrumar_bancada();
         let (v, duas, esc) = (self.vista(), self.pref.duas, self.tela.esc);
         let (mesa, painel) = (self.mesa(), self.pref.painel);
         if let Some(a) = self.folhas() {
@@ -2000,6 +2498,12 @@ fn escolher_arquivos(titulo: &str, varios: bool, filtro: &str) -> Vec<PathBuf> {
     }
 }
 
+fn escolher_pasta(titulo: &str) -> Option<PathBuf> {
+    let mut d = dialog::NativeFileChooser::new(dialog::FileDialogType::BrowseDir);
+    d.set_title(titulo);
+    matches!(d.try_show(), Ok(dialog::FileDialogAction::Success)).then(|| d.filename()).filter(|p| p.is_dir())
+}
+
 /// Pergunta onde salvar. O Windows já pergunta antes de trocar um arquivo que existe.
 fn escolher_destino(sugestao: &Path) -> Option<PathBuf> {
     let mut d = dialog::NativeFileChooser::new(dialog::FileDialogType::BrowseSaveFile);
@@ -2093,6 +2597,35 @@ pub fn executar(eu: &Eu, acao: Acao) {
             }
             if let Err(e) = imprimir(eu) {
                 eu.borrow_mut().avisar(e.to_string());
+            }
+        }
+        Acao::Ferramenta(q) if q.no_editor() => {
+            eu.borrow_mut().largar_campo(true);
+            if let Some(p) = escolher_arquivos(q.titulo(), false, q.filtro()).first() {
+                eu.borrow_mut().levar(q, vec![p.clone()]);
+            }
+        }
+        Acao::Acrescentar => {
+            let Lugar::Bancada(q) = eu.borrow().lugar else { return };
+            if !eu.borrow_mut().ocupada() {
+                let l = escolher_arquivos(q.titulo(), !q.paginas(), q.filtro());
+                if !l.is_empty() {
+                    eu.borrow_mut().levar(q, l);
+                }
+            }
+        }
+        Acao::PastaInteira => {
+            let Lugar::Bancada(q) = eu.borrow().lugar else { return };
+            if let Some(p) = escolher_pasta("Pasta dos arquivos").filter(|_| !eu.borrow_mut().ocupada()) {
+                eu.borrow_mut().levar(q, vec![p]);
+            }
+        }
+        Acao::Destino(true) => {
+            eu.borrow_mut().lista = None;
+            if let Some(p) = escolher_pasta("Onde salvar")
+                && let Some(b) = eu.borrow_mut().bancada()
+            {
+                b.destino = Some(p);
             }
         }
         a => eu.borrow_mut().agir(a),
@@ -2193,9 +2726,7 @@ fn evento(eu: &Eu, e: Evento) {
             }
             Evento::Tecla { tecla, ctrl, shift } => a.tecla(tecla, ctrl, shift),
             Evento::Largaram(t) => {
-                for p in soltos(&t) {
-                    a.abrir(&p);
-                }
+                a.largaram(soltos(&t));
                 None
             }
             Evento::Digitou => {
@@ -2204,6 +2735,10 @@ fn evento(eu: &Eu, e: Evento) {
             }
             Evento::Terminou(certo) => {
                 a.terminou(certo);
+                None
+            }
+            Evento::Seguinte(volta) => {
+                a.campo_seguinte(volta);
                 None
             }
             Evento::Fechar => Some(Acao::Sair),

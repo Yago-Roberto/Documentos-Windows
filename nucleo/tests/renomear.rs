@@ -157,3 +157,57 @@ fn data_no_nome_do_arquivo() {
         assert_eq!(data_no_nome(n, &Utc), None, "{n}");
     }
 }
+
+mod comum;
+
+fn no_disco(pasta: &std::path::Path, l: &[&str]) -> Vec<std::path::PathBuf> {
+    l.iter()
+        .map(|n| {
+            let p = pasta.join(n);
+            std::fs::write(&p, n).unwrap();
+            p
+        })
+        .collect()
+}
+
+fn proposta(nome: &str, pasta: Option<&str>) -> Proposta {
+    Proposta { nome: nome.into(), pasta: pasta.map(Into::into), problema: None }
+}
+
+fn dentro(p: &std::path::Path) -> Vec<String> {
+    let mut l: Vec<String> = std::fs::read_dir(p).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    l.sort();
+    l
+}
+
+#[test]
+fn renomeia_no_disco_em_roda_e_em_subpasta_e_desfaz() {
+    let p = comum::pasta("renomear ção");
+    let l = no_disco(&p, &["a.txt", "b.txt", "c.txt"]);
+    let o = ocupados(&p, &l);
+    assert!(o.is_empty(), "{o:?}");
+    let r = aplicar(&l, &[proposta("b.txt", None), proposta("a.txt", None), proposta("ç.txt", Some("2026"))], &o, &mut |_, _| ());
+    assert!(r.falhas.is_empty(), "{r:?}");
+    assert_eq!(std::fs::read_to_string(p.join("b.txt")).unwrap(), "a.txt");
+    assert_eq!(std::fs::read_to_string(p.join("a.txt")).unwrap(), "b.txt");
+    assert_eq!(std::fs::read_to_string(p.join("2026/ç.txt")).unwrap(), "c.txt");
+    assert!(ocupados(&p, &[]).contains("2026/ç.txt"));
+    assert_eq!(desfazer(&r), 0);
+    assert_eq!(dentro(&p), ["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(std::fs::read_to_string(p.join("a.txt")).unwrap(), "a.txt");
+}
+
+#[test]
+fn renomear_nunca_passa_por_cima_e_um_erro_nao_para_os_outros() {
+    let p = comum::pasta("renomear por cima");
+    let l = no_disco(&p, &["a.txt", "b.txt", "c.txt"]);
+    let o = ocupados(&p, &l);
+    // Depois da prévia, um arquivo apareceu e outro sumiu
+    std::fs::write(p.join("novo.txt"), "de outro").unwrap();
+    std::fs::remove_file(&l[1]).unwrap();
+    let r = aplicar(&l, &[proposta("novo.txt", None), proposta("x.txt", None), proposta("y.txt", None)], &o, &mut |_, _| ());
+    assert_eq!(r.falhas.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1], "{r:?}");
+    assert_eq!(dentro(&p), ["a.txt", "novo.txt", "y.txt"]);
+    assert_eq!(std::fs::read_to_string(p.join("novo.txt")).unwrap(), "de outro");
+    assert_eq!(r.agora[2], p.join("y.txt"));
+}

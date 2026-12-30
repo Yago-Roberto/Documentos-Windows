@@ -12,6 +12,7 @@ use nucleo::Imagem;
 use nucleo::arquivo::nome;
 use nucleo::pdf::{Acerto, ItemSumario};
 
+use crate::bancada::Qual;
 use crate::motor::{Conteudo, Motor, Pedido, Querer, Situacao};
 use crate::tela::{R, r};
 
@@ -96,6 +97,8 @@ pub struct Aba {
     pub voltar_a: usize,
     pub fechar_ao_salvar: bool,
     pub tentou_senha: bool,
+    /// A ferramenta que pediu este arquivo, para começar assim que ele abrir.
+    pub depois: Option<Qual>,
 }
 
 impl Aba {
@@ -127,6 +130,7 @@ impl Aba {
             voltar_a,
             fechar_ao_salvar: false,
             tentou_senha: false,
+            depois: None,
         }
     }
 

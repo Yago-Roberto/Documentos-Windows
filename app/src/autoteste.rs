@@ -15,7 +15,8 @@ use nucleo::pdf::{abrir, desenhar, html_para_pdf, texto};
 use nucleo::{Erro, ocr::Ocr};
 
 use crate::aba::{Aba, Fase, Ferramenta};
-use crate::janela::{Acao, App, Evento, Lugar, executar, volta};
+use crate::bancada::{Estado, Ficha, Mudar, Qual};
+use crate::janela::{Acao, App, Evento, Lugar, Uso, executar, volta};
 use crate::tela::R;
 use guardado::{Pastas, entregar, ler_recentes};
 
@@ -112,6 +113,41 @@ impl Prova {
         self.eu.borrow_mut().campo.set_value(t);
         self.mandar(Evento::Digitou);
         Ok(())
+    }
+
+    /// Solta arquivos na janela, em cima do que faz [acao] ou no meio dela.
+    fn soltar(&self, l: &[PathBuf], acao: Option<&Acao>) -> Result<(), Erro> {
+        self.descansar();
+        let (w, h) = self.eu.borrow().tamanho();
+        let (x, y) = match acao {
+            Some(q) => self.eu.borrow().vivas().iter().find(|a| a.acao == *q).map(|a| (a.r.cx(), a.r.cy())).ok_or(Erro::Falhou(format!("{q:?} não está na tela")))?,
+            None => (w / 2.0, h / 2.0),
+        };
+        self.mandar(Evento::Moveu { x, y });
+        self.mandar(Evento::Largaram(l.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")));
+        Ok(())
+    }
+
+    /// Preenche um campo das opções.
+    fn ficha(&self, f: Ficha, t: &str) -> Result<(), Erro> {
+        self.clicar(&Acao::Digitar(Uso::Ficha(f)))?;
+        self.escrever(t)?;
+        self.mandar(Evento::Terminou(true));
+        Ok(())
+    }
+
+    /// Clica no botão principal, espera acabar e devolve os arquivos gerados.
+    fn fazer(&self) -> Result<Vec<PathBuf>, Erro> {
+        self.clicar(&Acao::Comecar)?;
+        self.esperar("terminar o trabalho", |a| a.tarefa.is_none())?;
+        let mut a = self.eu.borrow_mut();
+        let b = a.bancada().ok_or(Erro::Falhou("nenhuma ferramenta na tela".into()))?;
+        let l = b.gerados();
+        println!("{}: {:?}", b.qual.titulo(), b.resumo());
+        match l.iter().find(|p| !p.exists()) {
+            Some(p) => falha(format!("{} não foi criado", p.display())),
+            None => Ok(l),
+        }
     }
 
     fn teclar(&self, c: char, ctrl: bool, shift: bool) {
@@ -479,6 +515,8 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     p.abrir(&docs.join("Quebrado.pdf"));
     p.esperar("o erro do arquivo quebrado", |a| a.aba().is_some_and(|a| matches!(a.fase, Fase::Erro(_))))?;
 
+    ferramentas(&mut p, docs)?;
+
     // Recentes, janela única e fim
     p.clicar(&Acao::Ir(Lugar::Recentes))?;
     p.esperar("o tamanho dos recentes", |a| a.tamanhos.len() >= 6)?;
@@ -504,6 +542,190 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
         return falha("o programa não terminou direito");
     }
     Ok(())
+}
+
+fn paginas(p: &Path) -> Result<i32, Erro> {
+    Ok(abrir(p)?.page_count()?)
+}
+
+/// Usa cada ferramenta e o conversor pela janela e confere os arquivos gerados.
+fn ferramentas(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
+    let pasta = docs.join("Ferramentas");
+    std::fs::create_dir_all(&pasta)?;
+    let em = |n: &str| pasta.join(n);
+    for n in ["Notas da obra.md", "Armaduras.csv", "Com senha.pdf"] {
+        std::fs::copy(docs.join(n), em(n))?;
+    }
+    let folhas: String = (1..=5).map(|k| format!("<div{}><h1>Folha {k}</h1><p>Ensaio de carga {k}</p></div>", if k < 5 { " style='page-break-after:always'" } else { "" })).collect();
+    html_para_pdf(&format!("<html><body>{folhas}</body></html>"), &em("Ensaio.pdf"), false)?;
+    let foto = desenhar(&abrir(&em("Ensaio.pdf"))?, 0, 1.0)?;
+    let foto = image::RgbImage::from_raw(foto.w as u32, foto.h as u32, foto.rgb).ok_or(Erro::Falhou("foto de exemplo".into()))?;
+    for n in ["Foto 1.png", "Foto 2.png"] {
+        foto.save(em(n)).map_err(|e| Erro::Falhou(e.to_string()))?;
+    }
+    let original = std::fs::read(em("Ensaio.pdf"))?;
+    let conferir = |certo: bool, m: &str| if certo { Ok(()) } else { falha(m) };
+    let nomes = |l: &[PathBuf]| l.iter().map(|p| nucleo::arquivo::nome(p)).collect::<Vec<_>>();
+
+    // Conversor: vários de uma vez, um com problema, e depois todos num PDF só
+    p.clicar(&Acao::Ir(Lugar::Bancada(Qual::Converter)))?;
+    p.foto("conversor vazio")?;
+    p.soltar(&["Notas da obra.md", "Armaduras.csv", "Com senha.pdf"].map(em), None)?;
+    p.clicar(&Acao::Mudar(Mudar::Alvo("docx")))?;
+    p.esperar("a prévia do conversor", |a| a.bancada().is_some_and(|b| matches!(b.previa, Some((_, Some(_))))))?;
+    p.foto("conversor")?;
+    let l = p.fazer()?;
+    conferir(nomes(&l) == ["Notas da obra.docx", "Armaduras.docx"], &format!("a conversão gerou {:?}", nomes(&l)))?;
+    let falhou = p.eu.borrow_mut().bancada().is_some_and(|b| matches!(&b.itens[2].estado, Estado::Falhou(m) if m.contains("senha")));
+    conferir(falhou, "o arquivo com senha não foi apontado")?;
+    p.foto("conversor pronto")?;
+    p.clicar(&Acao::Mudar(Mudar::Tirar(2)))?;
+    p.clicar(&Acao::Mudar(Mudar::Alvo("pdf")))?;
+    p.clicar(&Acao::Mudar(Mudar::Junto))?;
+    p.clicar(&Acao::Mudar(Mudar::Subir(1)))?;
+    let l = p.fazer()?;
+    conferir(nomes(&l) == ["Documentos juntos.pdf"], &format!("juntar no conversor gerou {:?}", nomes(&l)))?;
+    let t = texto(&abrir(&l[0])?)?;
+    conferir(t.find("Quantidade") < t.find("Concretagem"), "a ordem da lista não foi respeitada")?;
+    p.clicar(&Acao::Mudar(Mudar::Limpar))?;
+    p.soltar(&[em("Ensaio.pdf")], None)?;
+    p.clicar(&Acao::Mudar(Mudar::Alvo("jpg")))?;
+    let l = p.fazer()?;
+    conferir(l.len() == 5, &format!("5 páginas viraram {} imagens", l.len()))?;
+    p.eu.borrow_mut().escuro = Some(true);
+    p.foto("conversor à noite")?;
+    p.eu.borrow_mut().escuro = Some(false);
+
+    // Ferramentas, soltando o arquivo em cima de cada uma
+    let abrir_com = |p: &Prova, q: Qual, l: &[PathBuf]| -> Result<(), Erro> {
+        p.clicar(&Acao::Ir(Lugar::Ferramentas))?;
+        p.soltar(l, Some(&Acao::Ferramenta(q)))
+    };
+    p.clicar(&Acao::Ir(Lugar::Ferramentas))?;
+    p.foto("ferramentas")?;
+
+    abrir_com(p, Qual::Juntar, &[em("Ensaio.pdf"), em("Notas da obra.md")])?;
+    p.foto("juntar")?;
+    let l = p.fazer()?;
+    conferir(nomes(&l) == ["Documentos juntos (2).pdf"] && paginas(&l[0])? == 6, &format!("juntar gerou {:?}", nomes(&l)))?;
+
+    abrir_com(p, Qual::Dividir, &[em("Ensaio.pdf")])?;
+    p.esperar("as páginas de Dividir", |a| a.bancada().is_some_and(|b| b.folhas.as_ref().is_some_and(|f| f.minis.len() == 5)))?;
+    p.ficha(Ficha::Intervalos, "4-9")?;
+    conferir(p.clicar(&Acao::Comecar).is_err(), "dividir aceitou páginas que não existem")?;
+    p.ficha(Ficha::Intervalos, "4-5")?;
+    p.clicar(&Acao::Mudar(Mudar::Tocar(0)))?;
+    p.foto("dividir")?;
+    let l = p.fazer()?;
+    conferir(nomes(&l) == ["Ensaio - páginas 1, 4-5.pdf"] && paginas(&l[0])? == 3, &format!("dividir gerou {:?}", nomes(&l)))?;
+    p.clicar(&Acao::Mudar(Mudar::CadaPagina(true)))?;
+    let l = p.fazer()?;
+    conferir(l.len() == 1 && std::fs::read_dir(&l[0])?.count() == 5, "separar não criou uma pasta com 5 arquivos")?;
+
+    abrir_com(p, Qual::Organizar, &[em("Ensaio.pdf")])?;
+    p.esperar("as páginas de Organizar", |a| a.bancada().is_some_and(|b| b.folhas.as_ref().is_some_and(|f| f.minis.len() == 5) && b.celulas.len() == 5))?;
+    let celulas = p.eu.borrow_mut().bancada().map(|b| b.celulas.clone()).unwrap_or_default();
+    p.arrastar((celulas[0].cx(), celulas[0].cy()), (celulas[2].cx() + 30.0, celulas[2].cy()));
+    p.clicar(&Acao::Mudar(Mudar::Girar))?;
+    p.clicar(&Acao::Mudar(Mudar::Tocar(0)))?;
+    p.clicar(&Acao::Mudar(Mudar::ApagarPagina))?;
+    p.foto("organizar")?;
+    let ordem = p.eu.borrow_mut().bancada().map(|b| b.ordem.clone()).unwrap_or_default();
+    conferir(ordem == [(2, 0), (0, 1), (3, 0), (4, 0)], &format!("a ordem das páginas ficou {ordem:?}"))?;
+    let l = p.fazer()?;
+    let d = abrir(&l[0])?;
+    let b = d.load_page(1)?.bounds()?;
+    conferir(texto(&d)?.starts_with("Folha 3") && b.width() > b.height(), "as páginas organizadas não estão como na tela")?;
+
+    // Outro arquivo no lugar deste: as páginas são as dele
+    p.soltar(&l, None)?;
+    p.esperar("as páginas do outro arquivo", |a| a.bancada().is_some_and(|b| b.ordem.len() == 4 && b.ordem.iter().enumerate().all(|(i, x)| *x == (i, 0))))?;
+
+    abrir_com(p, Qual::Comprimir, &[em("Ensaio.pdf")])?;
+    p.fazer()?;
+    p.foto("comprimir")?;
+    let resumo = p.eu.borrow_mut().bancada().and_then(|b| b.resumo());
+    conferir(resumo.is_some_and(|r| !r.1), "comprimir não deu resultado")?;
+
+    abrir_com(p, Qual::Fotos, &[em("Foto 1.png"), em("Foto 2.png"), em("Notas da obra.md")])?;
+    let l = p.fazer()?;
+    conferir(nomes(&l) == ["Imagens.pdf"] && paginas(&l[0])? == 2, "as fotos não viraram um PDF de 2 páginas")?;
+
+    abrir_com(p, Qual::Ler, &[em("Foto 1.png")])?;
+    let l = p.fazer()?;
+    conferir(l.len() == 1 && texto(&abrir(&l[0])?)?.contains("Ensaio de carga"), "o texto da foto não foi reconhecido")?;
+    p.foto("reconhecer texto")?;
+
+    abrir_com(p, Qual::Senha, &[em("Ensaio.pdf")])?;
+    p.ficha(Ficha::Senha, "obra 1")?;
+    p.ficha(Ficha::Repetida, "obra 2")?;
+    p.foto("pôr senha")?;
+    conferir(p.clicar(&Acao::Comecar).is_err(), "senhas diferentes foram aceitas")?;
+    p.ficha(Ficha::Repetida, "obra 1")?;
+    let l = p.fazer()?;
+    conferir(abrir(&l[0]).err() == Some(Erro::Senha), "a cópia abriu sem senha")?;
+    p.clicar(&Acao::Mudar(Mudar::Limpar)).or(p.clicar(&Acao::Mudar(Mudar::Tirar(0))))?;
+    p.soltar(&l, None)?;
+    p.clicar(&Acao::Mudar(Mudar::TirarSenha(true)))?;
+    p.ficha(Ficha::Senha, "outra")?;
+    conferir(p.fazer()?.is_empty(), "uma senha errada foi aceita")?;
+    p.ficha(Ficha::Senha, "obra 1")?;
+    let l = p.fazer()?;
+    conferir(l.len() == 1 && paginas(&l[0])? == 5, "a senha não foi tirada")?;
+
+    // Renomear: prévia, subpasta e desfazer
+    let fotos = [em("Foto 1.png"), em("Foto 2.png")];
+    abrir_com(p, Qual::Renomear, &fotos)?;
+    p.ficha(Ficha::Novo, "Fachada ")?;
+    p.clicar(&Acao::Mudar(Mudar::Dado("{n}")))?;
+    p.mandar(Evento::Terminou(true));
+    p.foto("renomear")?;
+    p.clicar(&Acao::Mudar(Mudar::Casas(3)))?;
+    p.clicar(&Acao::Comecar)?;
+    p.esperar("renomear", |a| a.tarefa.is_none())?;
+    conferir(em("Fachada 001.png").exists() && em("Fachada 002.png").exists() && !fotos[0].exists(), "os nomes não mudaram")?;
+    p.foto("renomeado")?;
+    p.clicar(&Acao::DesfazerNomes)?;
+    conferir(fotos.iter().all(|f| f.exists()) && !em("Fachada 001.png").exists(), "desfazer não voltou os nomes")?;
+
+    // Janela pequena: tudo continua ao alcance
+    let (mut janela, antes) = {
+        let a = p.eu.borrow();
+        (a.janela.clone(), (a.janela.w(), a.janela.h()))
+    };
+    let (w, h) = (p.eu.borrow().tela.p(740.0), p.eu.borrow().tela.p(520.0));
+    janela.set_size(w, h);
+    p.foto("renomear em janela pequena")?;
+    let max = p.eu.borrow_mut().bancada().map_or(0.0, |b| b.maximo.1);
+    let (x, _) = p.eu.borrow().coluna_das_opcoes();
+    p.mandar(Evento::Roda { x: x + 20.0, y: 250.0, dx: 0.0, dy: 100.0 });
+    conferir(max > 0.0 && p.eu.borrow_mut().bancada().is_some_and(|b| b.rolagem_opcoes == max), "as opções não rolaram até o fim")?;
+    p.clicar(&Acao::Mudar(Mudar::Letras(nucleo::renomear::Letras::Maiusculas)))?;
+    p.clicar(&Acao::Ir(Lugar::Bancada(Qual::Converter)))?;
+    p.foto("conversor em janela pequena")?;
+    p.clicar(&Acao::Ir(Lugar::Ferramentas))?;
+    p.foto("ferramentas em janela pequena")?;
+    janela.set_size(antes.0, antes.1);
+    p.descansar();
+
+    // As que usam o editor
+    abrir_com(p, Qual::Tarjar, &[em("Ensaio.pdf")])?;
+    p.esperar("a tarja no editor", |a| a.aba().is_some_and(|a| a.ferramenta == Some(Ferramenta::Tarjar)))?;
+    abrir_com(p, Qual::Assinar, &[em("Ensaio.pdf")])?;
+    p.esperar("a assinatura no editor", |a| a.assina.is_some())?;
+    executar(&p.eu, Acao::Voltar);
+
+    // Cancelar no meio
+    p.clicar(&Acao::Ir(Lugar::Bancada(Qual::Converter)))?;
+    p.clicar(&Acao::Mudar(Mudar::Alvo("png")))?;
+    p.clicar(&Acao::Mudar(Mudar::Dpi(300)))?;
+    executar(&p.eu, Acao::Comecar);
+    executar(&p.eu, Acao::Parar);
+    p.esperar("cancelar", |a| a.tarefa.is_none())?;
+    conferir(!em("Ensaio.png").exists(), "o cancelamento deixou um arquivo pela metade")?;
+    conferir(std::fs::read(em("Ensaio.pdf"))? == original, "uma ferramenta mudou o original")?;
+    let resto: Vec<String> = std::fs::read_dir(&pasta)?.filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned())).filter(|n| n.starts_with('~') || n.contains(".tmp")).collect();
+    conferir(resto.is_empty(), &format!("sobraram arquivos provisórios: {resto:?}"))
 }
 
 /// Confere o reconhecimento de texto com os motores que vêm ao lado do executável.

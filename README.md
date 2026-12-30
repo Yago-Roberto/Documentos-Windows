@@ -5,7 +5,8 @@ Leitor, editor e conversor de PDF para Windows, sem instalação e sem internet.
 não abrem.
 
 **Situação:** em construção. A janela já lê e edita: abas, busca, marca-texto, caneta, texto, assinatura, formulários,
-tarja e impressão. As ferramentas e o conversor funcionam no núcleo, mas ainda não têm tela. O que o programa vai fazer está no
+tarja e impressão. As ferramentas juntam, dividem, organizam, comprimem, reconhecem texto, põem e tiram senha e renomeiam em
+lote, e o conversor troca o formato de vários arquivos de uma vez. O que o programa faz está no
 [desenho](docs/superpowers/specs/2026-12-30-documentos-windows-design.md).
 
 ## Compilar
@@ -25,7 +26,7 @@ O programa procura a pasta `motores` ao lado do executável.
 - `nucleo/`: tudo que não tem tela. `editor.rs`, `tarja.rs` e `ferramentas.rs` mudam PDFs; `conversor.rs` converte, com os
   formatos em `conv/`; `ocr.rs` e `reconhecer.rs` leem texto em digitalizações e fotos; `gravar.rs` protege os arquivos.
 - `app/`: a janela, em FLTK. `janela.rs` guarda o estado e as ações, `pintura.rs` desenha as telas, `motor.rs` é a thread de
-  cada documento e `guardado.rs` cuida dos recentes e das preferências.
+  cada documento, `bancada.rs` faz o trabalho das ferramentas e do conversor, `oficina.rs` desenha as telas deles e `guardado.rs` cuida dos recentes e das preferências.
 
 Com `DOCUMENTOS_AUTOTESTE=1` o programa usa a si mesmo: clica, digita, salva e confere os arquivos. `DOCUMENTOS_FOTOS` diz em
 que pasta guardar as fotos da janela.

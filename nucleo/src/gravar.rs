@@ -12,7 +12,7 @@ use crate::arquivo::livre;
 use crate::{Erro, aviso};
 
 /// Explica um erro de disco para a pessoa.
-fn explicar(e: std::io::Error) -> Erro {
+pub(crate) fn explicar(e: std::io::Error) -> Erro {
     // 32 e 33 são os avisos do Windows de que outro programa está com o arquivo aberto
     let em_uso = cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33));
     Erro::Aviso(match e.kind() {

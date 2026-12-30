@@ -66,6 +66,10 @@ pub struct Tema {
     pub mesa: Cor,
     pub primaria: Cor,
     pub na_primaria: Cor,
+    /// O círculo dos ícones das ferramentas, e o ícone em cima dele.
+    pub cont: Cor,
+    pub no_cont: Cor,
+    pub erro: Cor,
 }
 
 pub const CLARO: Tema = Tema {
@@ -79,6 +83,9 @@ pub const CLARO: Tema = Tema {
     mesa: 0xE2E3E5,
     primaria: 0x294173,
     na_primaria: 0xFFFFFF,
+    cont: 0xD6E0F5,
+    no_cont: 0x1D3466,
+    erro: 0xB3261E,
 };
 pub const ESCURO: Tema = Tema {
     escuro: true,
@@ -91,6 +98,9 @@ pub const ESCURO: Tema = Tema {
     mesa: 0x0F0F0F,
     primaria: 0x96B4FA,
     na_primaria: 0x0B1F4B,
+    cont: 0x2350A4,
+    no_cont: 0xE3EBFF,
+    erro: 0xF2B8B5,
 };
 
 /// As letras do programa. As duas últimas tomam o lugar de fontes que ele não usa.
@@ -350,6 +360,33 @@ impl Tela {
             draw::draw_line(self.p(p[0].0), self.p(p[0].1), self.p(p[1].0), self.p(p[1].1));
         }
         draw::set_line_style(draw::LineStyle::Solid, 0);
+    }
+
+    /// Borda tracejada de cantos redondos, para o lugar de soltar arquivos.
+    pub fn tracejado(&self, a: R, raio: f32, c: Cor) {
+        let q = raio.min(a.w / 2.0).min(a.h / 2.0);
+        let mut l = Vec::new();
+        for (cx, cy, de) in [(a.dir() - q, a.y + q, 270), (a.dir() - q, a.pe() - q, 0), (a.x + q, a.pe() - q, 90), (a.x + q, a.y + q, 180)] {
+            l.extend((0..=18).map(|k| ((de + k * 5) as f32).to_radians()).map(|g| (cx + q * g.cos(), cy + q * g.sin())));
+        }
+        l.push(l[0]);
+        // Anda pela borda e pinta quatro pontos a cada sete
+        let mut andado = 0.0;
+        for p in l.windows(2) {
+            let (dx, dy) = (p[1].0 - p[0].0, p[1].1 - p[0].1);
+            let n = (dx * dx + dy * dy).sqrt();
+            let em = |d: f32| (p[0].0 + dx * d / n.max(0.001), p[0].1 + dy * d / n.max(0.001));
+            let mut d = 0.0;
+            while d < n {
+                let fase = (andado + d) % 7.0;
+                let passo = (if fase < 4.0 { 4.0 - fase } else { 7.0 - fase }).max(0.01).min(n - d);
+                if fase < 4.0 {
+                    self.traco(&[em(d), em(d + passo)], 1.0, c);
+                }
+                d += passo.max(0.01);
+            }
+            andado += n;
+        }
     }
 
     pub fn moldura(&self, a: R, grossura: f32, c: Cor) {

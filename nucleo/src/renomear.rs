@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Yago Roberto Reis Costa
-//! Calcula os nomes novos de uma lista de arquivos. Não mexe em nada: só diz o que mudaria e em que ordem.
+//! Renomeia em lote: calcula os nomes novos, para a pessoa ver antes, e depois faz e desfaz as mudanças no disco.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 
 use chrono::{NaiveDate, TimeZone};
 use fancy_regex::Regex;
 
 use crate::arquivo::reservado;
+use crate::arquivo::nome;
 use crate::conv::{Achar, Partes, re};
+use crate::gravar::explicar;
 use crate::metadados::em_ms;
+use crate::{Erro, aviso};
 
 /// Um arquivo da lista e o que se sabe dele. [data] é a de criação, em milissegundos.
 #[derive(Debug, Clone, Default)]
@@ -449,4 +453,94 @@ pub fn data_no_nome<Z: TimeZone>(nome: &str, fuso: &Z) -> Option<i64> {
         .grupos(nome)?;
     let n = |i: usize| m.get(i).and_then(|x| x.as_str().parse::<u32>().ok()).unwrap_or(0);
     em_ms(NaiveDate::from_ymd_opt(n(1) as i32, n(2), n(3))?.and_hms_opt(n(4), n(5), n(6))?, fuso)
+}
+
+/// Os nomes que já existem na [pasta] e não estão entre os [arquivos], do jeito que [`propor`] espera.
+pub fn ocupados(pasta: &Path, arquivos: &[PathBuf]) -> HashSet<String> {
+    let nossos: HashSet<String> = arquivos.iter().map(|p| nome(p).to_lowercase()).collect();
+    let ler = |p: &Path| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let mut r = HashSet::new();
+    for p in ler(pasta) {
+        let n = nome(&p).to_lowercase();
+        if p.is_dir() {
+            r.extend(ler(&p).iter().map(|x| format!("{n}/{}", nome(x).to_lowercase())));
+        }
+        if !nossos.contains(&n) {
+            r.insert(n);
+        }
+    }
+    r
+}
+
+/// O que [`aplicar`] fez, para mostrar e para desfazer.
+#[derive(Debug, Default)]
+pub struct Renomeados {
+    /// Onde cada arquivo da lista está agora.
+    pub agora: Vec<PathBuf>,
+    /// O número do arquivo e por que ele não mudou.
+    pub falhas: Vec<(usize, String)>,
+    mudancas: Vec<(PathBuf, PathBuf)>,
+    pastas: Vec<PathBuf>,
+}
+
+/// Troca o nome sem nunca passar por cima de outro arquivo.
+fn mover(de: &Path, para: &Path) -> Result<(), Erro> {
+    if std::fs::symlink_metadata(para).is_ok() {
+        return aviso("Já existe um arquivo com este nome.");
+    }
+    std::fs::rename(de, para).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Erro::Aviso("O arquivo não está mais na pasta.".into()),
+        _ => Erro::Aviso(explicar(e).to_string().replace(" ou use Salvar como", "").replace(" Use Salvar como.", "")),
+    })
+}
+
+/// Faz no disco o que a prévia mostrou. Um arquivo que falha volta ao nome antigo e não para os outros.
+pub fn aplicar(arquivos: &[PathBuf], propostas: &[Proposta], ocupados: &HashSet<String>, andar: &mut dyn FnMut(usize, usize)) -> Renomeados {
+    let nomes: Vec<String> = arquivos.iter().map(|p| nome(p)).collect();
+    let mut r = Renomeados { agora: arquivos.to_vec(), ..Default::default() };
+    let l = passos(&nomes, propostas, ocupados);
+    for (k, passo) in l.iter().enumerate() {
+        andar(k, l.len());
+        let (Passo::Nomear { i, .. } | Passo::Mover { i, .. }) = passo;
+        let i = *i;
+        if r.falhas.iter().any(|f| f.0 == i) {
+            continue;
+        }
+        let de = r.agora[i].clone();
+        let para = match passo {
+            Passo::Nomear { nome, .. } => de.with_file_name(nome),
+            Passo::Mover { pasta, .. } => {
+                let p = de.with_file_name(pasta);
+                if std::fs::create_dir(&p).is_ok() {
+                    r.pastas.push(p.clone());
+                }
+                p.join(nome(&de))
+            }
+        };
+        match mover(&de, &para) {
+            Ok(()) => {
+                r.mudancas.push((de, para.clone()));
+                r.agora[i] = para;
+            }
+            Err(e) => {
+                r.falhas.push((i, e.to_string()));
+                // Pode ter ficado com um nome provisório
+                if de != arquivos[i] && mover(&de, &arquivos[i]).is_ok() {
+                    r.mudancas.push((de, arquivos[i].clone()));
+                    r.agora[i] = arquivos[i].clone();
+                }
+            }
+        }
+    }
+    r
+}
+
+/// Volta os nomes antigos, de trás para a frente, e apaga as subpastas criadas que ficaram vazias. Devolve quantos não voltaram.
+pub fn desfazer(r: &Renomeados) -> usize {
+    let falhas = r.mudancas.iter().rev().filter(|(de, para)| mover(para, de).is_err()).count();
+    for p in r.pastas.iter().rev() {
+        // Só apaga pasta vazia
+        let _ = std::fs::remove_dir(p);
+    }
+    falhas
 }

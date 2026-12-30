@@ -1,0 +1,1131 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Yago Roberto Reis Costa
+//! O Conversor e as ferramentas: a lista de arquivos, as opções e a thread que faz o trabalho.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use chrono::Local;
+use fltk::image::RgbImage;
+use nucleo::arquivo::{livre, nome, sem_extensao, tamanho_legivel};
+use nucleo::conv::formatos::{Fmt, Origem, alvos_comuns, extensao, origem, usa_dpi, usa_ocr};
+use nucleo::conversor::{Etapa, Opcoes, converter, pdf_com_texto};
+use nucleo::ferramentas::{
+    comprimir, extrair, imagens_para_pdf, juntar, ler_intervalos, organizar, por_senha, problema_da_senha, separar, tirar_senha,
+};
+use nucleo::reconhecer::Motores;
+use nucleo::renomear::{CAMPOS, Letras, ParaRenomear, Proposta, Regras, Renomeados, Separar, aplicar, data_no_nome, desfazer, erro_regex, ocupados, propor};
+use nucleo::{Erro, Imagem, imagem, leitor, metadados, pdf};
+
+use crate::aba::Aba;
+use crate::icones::Icone;
+use crate::janela::Acao;
+use crate::tela::R;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Qual {
+    Converter,
+    Juntar,
+    Dividir,
+    Organizar,
+    Comprimir,
+    Fotos,
+    Ler,
+    Assinar,
+    Formulario,
+    Senha,
+    Tarjar,
+    Renomear,
+}
+
+impl Qual {
+    pub fn titulo(self) -> &'static str {
+        match self {
+            Qual::Converter => "Conversor",
+            Qual::Juntar => "Juntar",
+            Qual::Dividir => "Dividir",
+            Qual::Organizar => "Organizar páginas",
+            Qual::Comprimir => "Comprimir",
+            Qual::Fotos => "Juntar fotos em PDF",
+            Qual::Ler => "Reconhecer texto",
+            Qual::Assinar => "Assinar",
+            Qual::Formulario => "Preencher formulário",
+            Qual::Senha => "Senha",
+            Qual::Tarjar => "Tarjar",
+            Qual::Renomear => "Renomear em lote",
+        }
+    }
+
+    pub fn descricao(self) -> &'static str {
+        match self {
+            Qual::Converter => "Os originais não mudam. Cada conversão gera um arquivo novo.",
+            Qual::Juntar => "Vários PDFs num só, na ordem que você quiser",
+            Qual::Dividir => "Por intervalo ou uma página por arquivo",
+            Qual::Organizar => "Mudar a ordem, girar e apagar",
+            Qual::Comprimir => "Diminuir o tamanho do arquivo",
+            Qual::Fotos => "JPEG, PNG, HEIC e outras",
+            Qual::Ler => "Buscar e copiar em páginas digitalizadas",
+            Qual::Assinar => "Desenhar ou importar a assinatura",
+            Qual::Formulario => "Campos, caixas e listas",
+            Qual::Senha => "Pôr ou tirar a senha de um PDF",
+            Qual::Tarjar => "Apagar de vez um trecho do arquivo",
+            Qual::Renomear => "Trocar o nome de muitos arquivos de uma vez",
+        }
+    }
+
+    pub fn icone(self) -> Icone {
+        match self {
+            Qual::Converter => Icone::Converter,
+            Qual::Juntar => Icone::Juntar,
+            Qual::Dividir => Icone::Dividir,
+            Qual::Organizar => Icone::Organizar,
+            Qual::Comprimir => Icone::Comprimir,
+            Qual::Fotos => Icone::Imagem,
+            Qual::Ler => Icone::Ler,
+            Qual::Assinar => Icone::Assinar,
+            Qual::Formulario => Icone::Formulario,
+            Qual::Senha => Icone::Senha,
+            Qual::Tarjar => Icone::Tarjar,
+            Qual::Renomear => Icone::Renomear,
+        }
+    }
+
+    pub fn aceita(self, p: &Path) -> bool {
+        let n = nome(p);
+        let o = origem(&n);
+        match self {
+            Qual::Renomear => true,
+            Qual::Converter | Qual::Juntar => o.is_some(),
+            Qual::Fotos => matches!(o, Some(Origem::Imagem)),
+            Qual::Ler => matches!(o, Some(Origem::Imagem | Origem::Pdf)),
+            _ => extensao(&n) == "pdf",
+        }
+    }
+
+    /// Os tipos que a janela de escolher arquivo mostra.
+    pub fn filtro(self) -> &'static str {
+        match self {
+            Qual::Renomear => "",
+            Qual::Converter | Qual::Juntar => {
+                "Arquivos que convertem\t*.{pdf,xps,oxps,epub,mobi,fb2,cbz,cbt,jpg,jpeg,png,webp,gif,bmp,tif,tiff,heic,heif,avif,svg,txt,log,md,markdown,html,htm,csv,tsv,json,srt,vtt}"
+            }
+            Qual::Fotos => "Imagens\t*.{jpg,jpeg,png,webp,gif,bmp,tif,tiff,heic,heif,avif}",
+            Qual::Ler => "PDF e imagens\t*.{pdf,xps,jpg,jpeg,png,webp,gif,bmp,tif,tiff,heic,heif,avif}",
+            _ => "PDF\t*.pdf",
+        }
+    }
+
+    /// Trabalha com um arquivo de cada vez e mostra as páginas dele.
+    pub fn paginas(self) -> bool {
+        matches!(self, Qual::Dividir | Qual::Organizar)
+    }
+
+    /// Abre o arquivo no editor, em vez de ter uma tela própria.
+    pub fn no_editor(self) -> bool {
+        matches!(self, Qual::Assinar | Qual::Formulario | Qual::Tarjar)
+    }
+}
+
+/// Um campo de digitar das opções.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ficha {
+    Intervalos,
+    Senha,
+    Repetida,
+    Antes,
+    Novo,
+    Depois,
+    Inicio,
+    Procurar,
+    Trocar,
+}
+
+impl Ficha {
+    pub fn secreta(self) -> bool {
+        matches!(self, Ficha::Senha | Ficha::Repetida)
+    }
+    /// Aceita os botões de Número, Data e os outros.
+    fn com_dados(self) -> bool {
+        matches!(self, Ficha::Antes | Ficha::Novo | Ficha::Depois | Ficha::Trocar)
+    }
+}
+
+/// Uma escolha feita nas opções ou na lista.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Mudar {
+    Alvo(&'static str),
+    Dpi(u32),
+    Qualidade(u8),
+    Separador(char),
+    Ocr,
+    Junto,
+    A4,
+    CadaPagina(bool),
+    TirarSenha(bool),
+    Regex,
+    Maiusculas,
+    Letras(Letras),
+    Subpasta(Separar),
+    Casas(usize),
+    PorData(bool),
+    Dado(&'static str),
+    Tirar(usize),
+    Subir(usize),
+    Descer(usize),
+    Limpar,
+    Tocar(usize),
+    Girar,
+    ApagarPagina,
+    Antes,
+    Depois,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Estado {
+    Espera,
+    Andando,
+    /// Os arquivos gerados e o que dizer deles.
+    Pronto(Vec<PathBuf>, String),
+    Falhou(String),
+}
+
+pub struct Item {
+    pub caminho: PathBuf,
+    pub tamanho: u64,
+    pub estado: Estado,
+}
+
+/// Uma linha das opções.
+pub enum Bloco {
+    Titulo(String),
+    Texto(String),
+    Escolhas(Vec<(String, bool, Acao)>),
+    Chave { titulo: &'static str, sub: &'static str, ligada: bool, acao: Acao },
+    Campo { rotulo: &'static str, ficha: Ficha, dica: String, erro: Option<String> },
+    Botoes(Vec<(Icone, &'static str, Acao)>),
+    Linha { titulo: &'static str, sub: String, botao: &'static str, acao: Acao },
+}
+
+pub struct Bancada {
+    pub qual: Qual,
+    pub itens: Vec<Item>,
+    /// Nada quer dizer a pasta de cada original.
+    pub destino: Option<PathBuf>,
+    /// O resultado do conjunto, quando os arquivos viram um só.
+    pub conjunto: Option<Estado>,
+    pub rolagem: f32,
+    pub rolagem_opcoes: f32,
+    pub alvo: Option<&'static str>,
+    op: Opcoes,
+    junto: bool,
+    a4: bool,
+    cada_pagina: bool,
+    pub tirar: bool,
+    intervalos: String,
+    senha: String,
+    repetida: String,
+    regras: Regras,
+    inicio: String,
+    ultima: Ficha,
+    para: Vec<ParaRenomear>,
+    lido: bool,
+    ocupados: HashSet<String>,
+    pub propostas: Vec<Proposta>,
+    /// O que foi renomeado e os caminhos de antes.
+    pub desfazer: Option<(Renomeados, Vec<PathBuf>)>,
+    pub lendo: bool,
+    /// Até onde a lista e as opções rolam, medido ao desenhar.
+    pub maximo: (f32, f32),
+    /// O lugar de cada página na tela.
+    pub celulas: Vec<R>,
+    /// A primeira página do primeiro arquivo, para o cartaz do Conversor.
+    pub previa: Option<(PathBuf, Option<RgbImage>)>,
+    /// O documento de Dividir e Organizar.
+    pub folhas: Option<Aba>,
+    /// As páginas que ficam, com os quartos de volta de cada uma.
+    pub ordem: Vec<(usize, usize)>,
+    pub tocada: Option<usize>,
+    pub giradas: HashMap<(usize, usize), RgbImage>,
+}
+
+fn plural(n: usize, um: &str, varios: &str) -> String {
+    if n == 1 { format!("1 {um}") } else { format!("{n} {varios}") }
+}
+
+/// As páginas em intervalos: 1-3, 5.
+fn em_intervalos(l: &[usize]) -> String {
+    let mut r: Vec<(usize, usize)> = Vec::new();
+    for p in l {
+        match r.last_mut() {
+            Some(u) if u.1 + 1 == *p => u.1 = *p,
+            _ => r.push((*p, *p)),
+        }
+    }
+    r.iter().map(|(a, b)| if a == b { format!("{}", a + 1) } else { format!("{}-{}", a + 1, b + 1) }).collect::<Vec<_>>().join(", ")
+}
+
+impl Bancada {
+    pub fn nova(qual: Qual) -> Bancada {
+        Bancada {
+            qual,
+            itens: Vec::new(),
+            destino: None,
+            conjunto: None,
+            rolagem: 0.0,
+            rolagem_opcoes: 0.0,
+            alvo: None,
+            op: Opcoes::default(),
+            junto: false,
+            a4: true,
+            cada_pagina: false,
+            tirar: false,
+            intervalos: String::new(),
+            senha: String::new(),
+            repetida: String::new(),
+            regras: Regras::default(),
+            inicio: "1".into(),
+            ultima: Ficha::Novo,
+            para: Vec::new(),
+            lido: false,
+            ocupados: HashSet::new(),
+            propostas: Vec::new(),
+            desfazer: None,
+            lendo: false,
+            maximo: (0.0, 0.0),
+            celulas: Vec::new(),
+            previa: None,
+            folhas: None,
+            ordem: Vec::new(),
+            tocada: None,
+            giradas: HashMap::new(),
+        }
+    }
+
+    pub fn alvos(&self) -> Vec<&'static Fmt> {
+        alvos_comuns(&self.itens.iter().map(|i| nome(&i.caminho)).collect::<Vec<_>>())
+    }
+
+    pub fn caminhos(&self) -> Vec<PathBuf> {
+        self.itens.iter().map(|i| i.caminho.clone()).collect()
+    }
+
+    /// Os arquivos da lista viram um só, e a ordem deles importa.
+    pub fn num_so(&self) -> bool {
+        match self.qual {
+            Qual::Juntar | Qual::Fotos => true,
+            Qual::Converter => self.junto && self.alvo == Some("pdf") && self.itens.len() > 1,
+            _ => false,
+        }
+    }
+
+    /// Põe arquivos na lista. Devolve o que dizer à pessoa, se algum não serviu.
+    pub fn acrescentar(&mut self, novos: Vec<PathBuf>) -> Option<String> {
+        let (mut fora, mut entrou) = (0, false);
+        let mut outra_pasta = false;
+        for p in novos {
+            if !p.is_file() || !self.qual.aceita(&p) {
+                fora += 1;
+                continue;
+            }
+            if self.itens.iter().any(|i| i.caminho == p) {
+                continue;
+            }
+            if self.qual.paginas() {
+                if entrou {
+                    // Só um arquivo por vez: vale o primeiro
+                    break;
+                }
+                self.itens.clear();
+                self.sem_paginas();
+            }
+            if self.qual == Qual::Renomear && self.itens.first().is_some_and(|i| i.caminho.parent() != p.parent()) {
+                outra_pasta = true;
+                continue;
+            }
+            let tamanho = std::fs::metadata(&p).map_or(0, |m| m.len());
+            self.itens.push(Item { caminho: p, tamanho, estado: Estado::Espera });
+            entrou = true;
+        }
+        if entrou {
+            self.lista_mudou();
+        }
+        if outra_pasta {
+            return Some("Renomeie os arquivos de uma pasta de cada vez.".into());
+        }
+        (fora > 0).then(|| match self.qual {
+            Qual::Converter | Qual::Juntar | Qual::Renomear => plural(fora, "arquivo não serve aqui.", "arquivos não servem aqui."),
+            Qual::Fotos => "Aqui só entram imagens.".into(),
+            Qual::Ler => "Aqui só entram PDFs e imagens.".into(),
+            _ => "Aqui só entram PDFs.".into(),
+        })
+    }
+
+    pub fn lista_mudou(&mut self) {
+        self.conjunto = None;
+        self.desfazer = None;
+        for i in &mut self.itens {
+            i.estado = Estado::Espera;
+        }
+        let a = self.alvos();
+        if self.alvo.is_none_or(|x| !a.iter().any(|f| f.id == x)) {
+            self.alvo = a.first().map(|f| f.id);
+        }
+        if self.qual == Qual::Renomear {
+            self.para = self.itens.iter().map(|i| ParaRenomear::novo(&nome(&i.caminho))).collect();
+            self.lido = false;
+            let pasta = self.itens.first().and_then(|i| i.caminho.parent().map(Path::to_path_buf));
+            self.ocupados = pasta.map(|p| ocupados(&p, &self.caminhos())).unwrap_or_default();
+            self.refazer();
+        }
+        if self.qual.paginas() && self.itens.is_empty() {
+            self.sem_paginas();
+        }
+    }
+
+    fn sem_paginas(&mut self) {
+        (self.folhas, self.tocada, self.rolagem) = (None, None, 0.0);
+        self.ordem.clear();
+        self.giradas.clear();
+        self.intervalos.clear();
+    }
+
+    /// A senha digitada não fica guardada depois que a pessoa sai da ferramenta.
+    pub fn esquecer_senha(&mut self) {
+        self.senha.clear();
+        self.repetida.clear();
+    }
+
+    /// Recalcula os nomes novos.
+    pub fn refazer(&mut self) {
+        if self.qual == Qual::Renomear {
+            self.propostas = propor(&self.para, &self.regras, &self.ocupados, &Local);
+        }
+    }
+
+    /// Se falta abrir os arquivos para saber a data, o título ou o autor.
+    pub fn falta_ler(&self) -> bool {
+        self.qual == Qual::Renomear && !self.lido && !self.itens.is_empty() && self.regras.ler_dentro()
+    }
+
+    pub fn leu(&mut self, de: &[PathBuf], l: Vec<ParaRenomear>) {
+        self.lendo = false;
+        if de == self.caminhos() {
+            (self.para, self.lido) = (l, true);
+            self.refazer();
+        }
+    }
+
+    pub fn valor(&self, f: Ficha) -> &str {
+        match f {
+            Ficha::Intervalos => &self.intervalos,
+            Ficha::Senha => &self.senha,
+            Ficha::Repetida => &self.repetida,
+            Ficha::Antes => &self.regras.antes,
+            Ficha::Novo => &self.regras.novo,
+            Ficha::Depois => &self.regras.depois,
+            Ficha::Inicio => &self.inicio,
+            Ficha::Procurar => &self.regras.procurar,
+            Ficha::Trocar => &self.regras.trocar,
+        }
+    }
+
+    pub fn escrever(&mut self, f: Ficha, v: String) {
+        self.limpar_resultado();
+        match f {
+            Ficha::Intervalos => self.intervalos = v,
+            Ficha::Senha => self.senha = v,
+            Ficha::Repetida => self.repetida = v,
+            Ficha::Antes => self.regras.antes = v,
+            Ficha::Novo => self.regras.novo = v,
+            Ficha::Depois => self.regras.depois = v,
+            Ficha::Inicio => {
+                self.regras.inicio = v.trim().parse().ok().filter(|n| *n < 1_000_000).unwrap_or(1);
+                self.inicio = v;
+            }
+            Ficha::Procurar => self.regras.procurar = v,
+            Ficha::Trocar => self.regras.trocar = v,
+        }
+        self.refazer();
+    }
+
+    pub fn tocou_no_campo(&mut self, f: Ficha) {
+        if f.com_dados() {
+            self.ultima = f;
+        }
+    }
+
+    /// Mudou uma opção: o que está na tela já não é o resultado dela.
+    fn limpar_resultado(&mut self) {
+        self.conjunto = None;
+        for i in &mut self.itens {
+            i.estado = Estado::Espera;
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.folhas.as_ref().map_or(0, |a| a.tamanhos.len())
+    }
+
+    /// As páginas pedidas em Dividir.
+    pub fn pedidas(&self) -> Option<Vec<usize>> {
+        ler_intervalos(&self.intervalos, self.total())
+    }
+
+    pub fn mudar(&mut self, m: Mudar) {
+        self.limpar_resultado();
+        match m {
+            Mudar::Alvo(a) => self.alvo = Some(a),
+            Mudar::Dpi(d) => self.op.dpi = d,
+            Mudar::Qualidade(q) => self.op.qualidade = q,
+            Mudar::Separador(s) => self.op.separador = s,
+            Mudar::Ocr => self.op.ocr = !self.op.ocr,
+            Mudar::Junto => self.junto = !self.junto,
+            Mudar::A4 => self.a4 = !self.a4,
+            Mudar::CadaPagina(c) => self.cada_pagina = c,
+            Mudar::TirarSenha(t) => {
+                self.tirar = t;
+                self.senha.clear();
+                self.repetida.clear();
+            }
+            Mudar::Regex => self.regras.regex = !self.regras.regex,
+            Mudar::Maiusculas => self.regras.maiusculas = !self.regras.maiusculas,
+            Mudar::Letras(l) => self.regras.letras = l,
+            Mudar::Subpasta(s) => self.regras.separar = s,
+            Mudar::Casas(c) => self.regras.casas = c,
+            Mudar::PorData(p) => self.regras.por_data = p,
+            Mudar::Dado(d) => {
+                let v = format!("{}{d}", self.valor(self.ultima));
+                self.escrever(self.ultima, v);
+            }
+            Mudar::Tirar(i) => {
+                if i < self.itens.len() {
+                    self.itens.remove(i);
+                    self.lista_mudou();
+                }
+            }
+            Mudar::Subir(i) if i > 0 && i < self.itens.len() => self.itens.swap(i, i - 1),
+            Mudar::Descer(i) if i + 1 < self.itens.len() => self.itens.swap(i, i + 1),
+            Mudar::Subir(_) | Mudar::Descer(_) => {}
+            Mudar::Limpar => {
+                self.itens.clear();
+                self.previa = None;
+                self.lista_mudou();
+            }
+            Mudar::Tocar(i) => {
+                if self.qual == Qual::Dividir {
+                    let mut l = self.pedidas().unwrap_or_default();
+                    match l.iter().position(|p| *p == i) {
+                        Some(k) => {
+                            l.remove(k);
+                        }
+                        None => {
+                            // Se a pessoa não escreveu uma ordem própria, a página entra no lugar dela
+                            let k = if l.is_sorted() { l.partition_point(|p| *p < i) } else { l.len() };
+                            l.insert(k, i);
+                        }
+                    }
+                    self.intervalos = em_intervalos(&l);
+                    self.cada_pagina = false;
+                } else {
+                    self.tocada = (self.tocada != Some(i)).then_some(i);
+                }
+            }
+            Mudar::Girar => {
+                if let Some(p) = self.tocada.and_then(|i| self.ordem.get_mut(i)) {
+                    p.1 = (p.1 + 1) % 4;
+                }
+            }
+            Mudar::ApagarPagina => {
+                if let Some(i) = self.tocada.filter(|i| *i < self.ordem.len() && self.ordem.len() > 1) {
+                    self.ordem.remove(i);
+                    self.tocada = (i < self.ordem.len()).then_some(i);
+                }
+            }
+            Mudar::Antes => {
+                if let Some(i) = self.tocada.filter(|i| *i > 0) {
+                    self.levar(i, i - 1);
+                }
+            }
+            Mudar::Depois => {
+                if let Some(i) = self.tocada.filter(|i| i + 1 < self.ordem.len()) {
+                    self.levar(i, i + 1);
+                }
+            }
+        }
+        self.refazer();
+    }
+
+    /// Tira a página da posição [de] e põe na posição [para].
+    pub fn levar(&mut self, de: usize, para: usize) {
+        if de < self.ordem.len() && para < self.ordem.len() {
+            let p = self.ordem.remove(de);
+            self.ordem.insert(para, p);
+            self.tocada = Some(para);
+            self.conjunto = None;
+        }
+    }
+
+    pub fn ultima(&self) -> Ficha {
+        self.ultima
+    }
+
+    /// Os campos que estão nas opções, na ordem da tela.
+    pub fn fichas(&self) -> Vec<Ficha> {
+        self.opcoes().iter().flatten().filter_map(|b| if let Bloco::Campo { ficha, .. } = b { Some(*ficha) } else { None }).collect()
+    }
+
+    /// O nome que o arquivo vai ter, ou por que ele não muda.
+    pub fn vai_virar(&self, i: usize) -> Result<String, String> {
+        let n = nome(&self.itens[i].caminho);
+        let base = sem_extensao(&n);
+        Ok(match self.qual {
+            _ if self.num_so() => return Ok(String::new()),
+            Qual::Converter => self.alvo.map(|a| format!("{base}.{a}")).unwrap_or_default(),
+            Qual::Comprimir => format!("{base} - menor.pdf"),
+            Qual::Ler => format!("{base} - com texto.pdf"),
+            Qual::Senha if self.tirar => format!("{base} - sem senha.pdf"),
+            Qual::Senha => format!("{base} - com senha.pdf"),
+            Qual::Renomear => match self.propostas.get(i) {
+                Some(Proposta { problema: Some(p), .. }) => return Err(p.clone()),
+                Some(Proposta { nome, pasta: Some(p), .. }) => format!("{p}{}{nome}", std::path::MAIN_SEPARATOR),
+                Some(p) => p.nome.clone(),
+                None => n,
+            },
+            _ => String::new(),
+        })
+    }
+
+    /// Depois de renomear, a lista passa a mostrar os nomes de agora.
+    pub fn renomeou(&mut self, r: Renomeados) {
+        let antes = self.caminhos();
+        for (i, p) in self.itens.iter_mut().zip(&r.agora) {
+            i.caminho = p.clone();
+        }
+        // As mesmas regras de novo mudariam os nomes outra vez
+        (self.regras, self.inicio) = (Regras::default(), "1".into());
+        self.lista_mudou();
+        let mudaram = antes.iter().zip(&r.agora).filter(|(a, b)| a != b).count();
+        for (i, e) in &r.falhas {
+            self.itens[*i].estado = Estado::Falhou(e.clone());
+        }
+        self.conjunto = Some(Estado::Pronto(Vec::new(), plural(mudaram, "arquivo renomeado", "arquivos renomeados")));
+        self.desfazer = (mudaram > 0).then_some((r, antes));
+    }
+
+    /// Volta os nomes de antes. Devolve o que dizer à pessoa.
+    pub fn desfazer_nomes(&mut self) -> String {
+        let Some((r, antes)) = self.desfazer.take() else { return String::new() };
+        let falhas = desfazer(&r);
+        for (i, p) in self.itens.iter_mut().zip(antes) {
+            if p.exists() {
+                i.caminho = p;
+            }
+        }
+        self.lista_mudou();
+        if falhas == 0 { "Os nomes de antes voltaram".into() } else { "Alguns arquivos não puderam voltar ao nome de antes".into() }
+    }
+
+    /// O que dizer no fim, e se houve algum problema. Nada, se não há resultado na tela.
+    pub fn resumo(&self) -> Option<(String, bool)> {
+        let ruins = self.itens.iter().filter(|i| matches!(i.estado, Estado::Falhou(_))).count();
+        let parte = match &self.conjunto {
+            Some(Estado::Falhou(e)) => return Some((e.clone(), true)),
+            Some(Estado::Pronto(l, t)) => l.first().map_or(t.clone(), |p| format!("Criado {}", nome(p))),
+            _ => {
+                let feitos: Vec<&Item> = self.itens.iter().filter(|i| matches!(i.estado, Estado::Pronto(..))).collect();
+                let l = self.gerados();
+                match (l.as_slice(), feitos.as_slice()) {
+                    ([], []) => String::new(),
+                    ([], [Item { estado: Estado::Pronto(_, t), .. }]) => t.clone(),
+                    ([], _) => "Nada para mudar nestes arquivos".into(),
+                    ([p], _) if p.is_dir() => format!("Páginas salvas na pasta {}", nome(p)),
+                    ([p], _) => format!("Criado {}", nome(p)),
+                    (l, _) => format!("{} arquivos criados", l.len()),
+                }
+            }
+        };
+        let erro = match ruins {
+            0 => String::new(),
+            1 if self.itens.len() == 1 => "Não deu certo. O motivo está na lista".into(),
+            n => plural(n, "não deu certo", "não deram certo"),
+        };
+        let l: Vec<String> = [parte, erro].into_iter().filter(|s| !s.is_empty()).collect();
+        (!l.is_empty()).then(|| (l.join(". ") + ".", ruins > 0))
+    }
+
+    /// Quantos arquivos o Renomear vai mudar.
+    fn mudam(&self) -> usize {
+        let muda = |(p, i): (&Proposta, &Item)| p.problema.is_none() && (p.pasta.is_some() || p.nome != nome(&i.caminho));
+        self.propostas.iter().zip(&self.itens).filter(|x| muda(*x)).count()
+    }
+
+    pub fn rotulo(&self) -> String {
+        let n = self.itens.len();
+        match self.qual {
+            Qual::Converter if self.num_so() => format!("Juntar {n} arquivos em PDF"),
+            Qual::Converter if n > 1 => format!("Converter {n} arquivos"),
+            Qual::Converter => "Converter".into(),
+            Qual::Juntar if n > 1 => format!("Juntar {n} arquivos"),
+            Qual::Juntar => "Juntar".into(),
+            Qual::Dividir if self.cada_pagina => "Separar as páginas".into(),
+            Qual::Dividir => self.pedidas().map_or("Criar PDF".into(), |l| format!("Criar PDF com {}", plural(l.len(), "página", "páginas"))),
+            Qual::Organizar => "Criar PDF organizado".into(),
+            Qual::Comprimir => if n > 1 { format!("Comprimir {n} arquivos") } else { "Comprimir".into() },
+            Qual::Fotos => if n > 1 { format!("Criar PDF com {n} fotos") } else { "Criar PDF".into() },
+            Qual::Ler => "Reconhecer texto".into(),
+            Qual::Senha => if self.tirar { "Criar cópia sem senha".into() } else { "Criar cópia com senha".into() },
+            Qual::Renomear => match self.mudam() {
+                0 => "Renomear".into(),
+                k => format!("Renomear {}", plural(k, "arquivo", "arquivos")),
+            },
+            _ => String::new(),
+        }
+    }
+
+    pub fn pronta(&self) -> bool {
+        let n = self.itens.len();
+        n > 0
+            && match self.qual {
+                Qual::Converter => self.alvo.is_some(),
+                Qual::Juntar => n > 1,
+                Qual::Dividir => self.total() > 0 && (self.cada_pagina || self.pedidas().is_some()),
+                Qual::Organizar => !self.ordem.is_empty() && self.ordem.iter().enumerate().any(|(i, p)| *p != (i, 0)) || self.ordem.len() < self.total(),
+                Qual::Senha if self.tirar => !self.senha.is_empty(),
+                Qual::Senha => problema_da_senha(&self.senha).is_none() && self.senha == self.repetida,
+                Qual::Renomear => self.mudam() > 0 && erro_regex(&self.regras).is_none() && !self.falta_ler(),
+                _ => true,
+            }
+    }
+
+    /// As opções, em cartões.
+    pub fn opcoes(&self) -> Vec<Vec<Bloco>> {
+        let m = |x: Mudar| Acao::Mudar(x);
+        let escolhas = |l: Vec<(&str, bool, Mudar)>| Bloco::Escolhas(l.into_iter().map(|(t, s, a)| (t.to_string(), s, Acao::Mudar(a))).collect());
+        let titulo = |t: &str| Bloco::Titulo(t.into());
+        let texto = |t: &str| Bloco::Texto(t.into());
+        let mut r: Vec<Vec<Bloco>> = Vec::new();
+        match self.qual {
+            Qual::Converter => {
+                let l = self.alvos();
+                if self.itens.is_empty() {
+                    r.push(vec![titulo("Converter para"), texto("Ponha um arquivo na lista para ver os formatos.")]);
+                } else if l.is_empty() {
+                    r.push(vec![titulo("Converter para"), texto("Estes arquivos não têm um formato em comum. Converta cada tipo separadamente.")]);
+                } else {
+                    let mut c = vec![titulo("Converter para"), Bloco::Escolhas(l.iter().map(|f| (f.nome.into(), self.alvo == Some(f.id), m(Mudar::Alvo(f.id)))).collect())];
+                    if self.itens.len() > 1 {
+                        c.push(texto("Só aparecem os formatos que servem para todos os arquivos da lista."));
+                    }
+                    r.push(c);
+                }
+                let alvo = self.alvo.unwrap_or("");
+                let algum = |f: fn(Option<Origem>, &str) -> bool| self.itens.iter().any(|i| f(origem(&nome(&i.caminho)), alvo));
+                if alvo == "pdf" && self.itens.len() > 1 {
+                    r.push(vec![Bloco::Chave { titulo: "Juntar num PDF só", sub: "Na ordem da lista", ligada: self.junto, acao: m(Mudar::Junto) }]);
+                }
+                if algum(usa_dpi) {
+                    let d = self.op.dpi;
+                    r.push(vec![
+                        titulo("Resolução"),
+                        escolhas(vec![("Tela", d == 100, Mudar::Dpi(100)), ("Normal", d == 150, Mudar::Dpi(150)), ("Impressão", d == 300, Mudar::Dpi(300))]),
+                    ]);
+                }
+                if matches!(alvo, "jpg" | "webp") {
+                    let q = self.op.qualidade;
+                    r.push(vec![
+                        titulo("Qualidade"),
+                        escolhas(vec![("Alta", q == 95, Mudar::Qualidade(95)), ("Normal", q == 90, Mudar::Qualidade(90)), ("Arquivo menor", q == 70, Mudar::Qualidade(70))]),
+                    ]);
+                }
+                if alvo == "csv" {
+                    let s = self.op.separador;
+                    r.push(vec![
+                        titulo("Separador"),
+                        escolhas(vec![("Ponto e vírgula", s == ';', Mudar::Separador(';')), ("Vírgula", s == ',', Mudar::Separador(','))]),
+                        texto("O Excel em português usa ponto e vírgula."),
+                    ]);
+                }
+                if algum(usa_ocr) {
+                    r.push(vec![Bloco::Chave { titulo: "Reconhecer texto", sub: "Em fotos e páginas digitalizadas", ligada: self.op.ocr, acao: m(Mudar::Ocr) }]);
+                }
+            }
+            Qual::Juntar => r.push(vec![texto("Os arquivos entram na ordem da lista. O que não é PDF é convertido antes.")]),
+            Qual::Dividir => {
+                let mut c = vec![escolhas(vec![
+                    ("Escolher páginas", !self.cada_pagina, Mudar::CadaPagina(false)),
+                    ("Uma por arquivo", self.cada_pagina, Mudar::CadaPagina(true)),
+                ])];
+                if self.cada_pagina {
+                    c.push(texto("Cada página vira um PDF, numa pasta nova."));
+                } else {
+                    let erro = (!self.intervalos.trim().is_empty() && self.total() > 0 && self.pedidas().is_none())
+                        .then(|| format!("Use números de 1 a {}, como 1-3, 5", self.total()));
+                    c.push(Bloco::Campo { rotulo: "Páginas", ficha: Ficha::Intervalos, dica: "Por exemplo 1-3, 5".into(), erro });
+                    c.push(texto("Também dá para clicar nas páginas. Elas vão para um PDF novo, na ordem escrita."));
+                }
+                r.push(c);
+            }
+            Qual::Organizar => {
+                r.push(vec![texto("Arraste uma página para mudar a ordem. Clique nela para girar ou excluir.")]);
+                if let Some(i) = self.tocada {
+                    r.push(vec![
+                        Bloco::Titulo(format!("Página {} de {}", i + 1, self.ordem.len())),
+                        Bloco::Botoes(vec![
+                            (Icone::Voltar, "Mover para antes", m(Mudar::Antes)),
+                            (Icone::Avancar, "Mover para depois", m(Mudar::Depois)),
+                            (Icone::Girar, "Girar", m(Mudar::Girar)),
+                            (Icone::Lixo, "Excluir a página", m(Mudar::ApagarPagina)),
+                        ]),
+                    ]);
+                }
+            }
+            Qual::Comprimir => r.push(vec![texto("A compressão é sem perda: as imagens e o texto continuam iguais. PDFs com fotos grandes diminuem menos.")]),
+            Qual::Fotos => r.push(vec![Bloco::Chave {
+                titulo: "Folha A4",
+                sub: if self.a4 { "Cada foto numa folha, com margem" } else { "Cada página no formato da foto" },
+                ligada: self.a4,
+                acao: m(Mudar::A4),
+            }]),
+            Qual::Ler => r.push(vec![texto(
+                "Lê texto impresso em português e em outras línguas com alfabeto latino. A aparência do documento não muda. Letra de mão e fotos tremidas podem sair com erros.",
+            )]),
+            Qual::Senha => {
+                let mut c = vec![escolhas(vec![("Pôr senha", !self.tirar, Mudar::TirarSenha(false)), ("Tirar senha", self.tirar, Mudar::TirarSenha(true))])];
+                if self.tirar {
+                    c.push(Bloco::Campo { rotulo: "Senha atual", ficha: Ficha::Senha, dica: String::new(), erro: None });
+                    c.push(texto("O arquivo original continua com a senha."));
+                } else {
+                    let erro = problema_da_senha(&self.senha).filter(|_| !self.senha.is_empty()).map(Into::into);
+                    c.push(Bloco::Campo { rotulo: "Senha nova", ficha: Ficha::Senha, dica: String::new(), erro });
+                    let erro = (!self.repetida.is_empty() && self.repetida != self.senha).then(|| "As senhas não são iguais".into());
+                    c.push(Bloco::Campo { rotulo: "Repita a senha", ficha: Ficha::Repetida, dica: String::new(), erro });
+                    c.push(texto("Guarde bem a senha: sem ela ninguém abre a cópia, nem este programa. O original continua sem senha."));
+                }
+                r.push(c);
+            }
+            Qual::Renomear => {
+                let g = &self.regras;
+                let campo = |rotulo, ficha, dica: &str| Bloco::Campo { rotulo, ficha, dica: dica.into(), erro: None };
+                r.push(vec![
+                    campo("Antes", Ficha::Antes, "Antes do nome"),
+                    campo("Nome", Ficha::Novo, "Manter o atual"),
+                    campo("Depois", Ficha::Depois, "Depois do nome"),
+                    texto("Acrescentar ao último campo usado:"),
+                    Bloco::Escolhas(CAMPOS.iter().map(|(c, n)| (n.to_string(), false, m(Mudar::Dado(c)))).collect()),
+                ]);
+                if g.numera() {
+                    r.push(vec![
+                        titulo("Numeração"),
+                        campo("Começar em", Ficha::Inicio, "1"),
+                        Bloco::Escolhas((1..=4).map(|c| (format!("{:0>c$}", g.inicio), g.casas == c, m(Mudar::Casas(c)))).collect()),
+                        escolhas(vec![("Pelo nome", !g.por_data, Mudar::PorData(false)), ("Pela data", g.por_data, Mudar::PorData(true))]),
+                    ]);
+                }
+                r.push(vec![
+                    titulo("Trocar texto"),
+                    Bloco::Campo { rotulo: "Procurar", ficha: Ficha::Procurar, dica: "Texto do nome atual".into(), erro: erro_regex(g) },
+                    campo("Trocar por", Ficha::Trocar, "Vazio para apagar"),
+                    Bloco::Chave { titulo: "Expressão regular", sub: "$1 e $2 são o que está entre parênteses", ligada: g.regex, acao: m(Mudar::Regex) },
+                    Bloco::Chave { titulo: "Diferenciar maiúsculas", sub: "", ligada: g.maiusculas, acao: m(Mudar::Maiusculas) },
+                ]);
+                let (l, s) = (g.letras, g.separar);
+                r.push(vec![
+                    titulo("Letras"),
+                    escolhas(vec![
+                        ("Como estão", l == Letras::Iguais, Mudar::Letras(Letras::Iguais)),
+                        ("minúsculas", l == Letras::Minusculas, Mudar::Letras(Letras::Minusculas)),
+                        ("MAIÚSCULAS", l == Letras::Maiusculas, Mudar::Letras(Letras::Maiusculas)),
+                        ("Iniciais", l == Letras::Iniciais, Mudar::Letras(Letras::Iniciais)),
+                    ]),
+                    titulo("Separar em subpastas"),
+                    escolhas(vec![
+                        ("Não", s == Separar::Nao, Mudar::Subpasta(Separar::Nao)),
+                        ("Ano", s == Separar::Ano, Mudar::Subpasta(Separar::Ano)),
+                        ("Mês", s == Separar::Mes, Mudar::Subpasta(Separar::Mes)),
+                        ("Tipo", s == Separar::Tipo, Mudar::Subpasta(Separar::Tipo)),
+                        ("Autor", s == Separar::Autor, Mudar::Subpasta(Separar::Autor)),
+                    ]),
+                ]);
+            }
+            _ => {}
+        }
+        if self.qual != Qual::Renomear {
+            let onde = self.destino.as_ref().map_or("Mesma pasta de cada original".to_string(), |p| p.display().to_string());
+            r.push(vec![Bloco::Linha { titulo: "Salvar em", sub: onde, botao: "Trocar", acao: Acao::TrocarDestino }]);
+        }
+        r
+    }
+
+    /// Tudo que a thread precisa saber.
+    pub fn trabalho(&self) -> Trabalho {
+        Trabalho {
+            qual: self.qual,
+            arquivos: self.caminhos(),
+            destino: self.destino.clone(),
+            num_so: self.num_so(),
+            alvo: self.alvo.unwrap_or("pdf"),
+            op: self.op.clone(),
+            a4: self.a4,
+            cada_pagina: self.cada_pagina,
+            tirar: self.tirar,
+            senha: self.senha.clone(),
+            paginas: self.pedidas().unwrap_or_default(),
+            intervalos: self.intervalos.trim().into(),
+            ordem: self.ordem.clone(),
+            propostas: self.propostas.clone(),
+        }
+    }
+
+    /// Os arquivos gerados, para abrir ou mostrar a pasta.
+    pub fn gerados(&self) -> Vec<PathBuf> {
+        let de = |e: &Estado| if let Estado::Pronto(l, _) = e { l.clone() } else { Vec::new() };
+        self.conjunto.iter().flat_map(de).chain(self.itens.iter().flat_map(|i| de(&i.estado))).collect()
+    }
+}
+
+pub struct Trabalho {
+    pub qual: Qual,
+    pub arquivos: Vec<PathBuf>,
+    destino: Option<PathBuf>,
+    num_so: bool,
+    alvo: &'static str,
+    op: Opcoes,
+    a4: bool,
+    cada_pagina: bool,
+    tirar: bool,
+    senha: String,
+    paginas: Vec<usize>,
+    intervalos: String,
+    ordem: Vec<(usize, usize)>,
+    propostas: Vec<Proposta>,
+}
+
+type Feito = Result<(Vec<PathBuf>, String), Erro>;
+
+/// O que as threads contam para a janela.
+pub enum Novidade {
+    Passo { texto: String, feito: usize, total: usize },
+    Comecou(usize),
+    Item(usize, Feito),
+    /// O resultado do conjunto, quando ele é um arquivo só.
+    Conjunto(Feito),
+    Renomeou(Renomeados),
+    Previa(PathBuf, Option<Imagem>),
+    Dentro(Vec<PathBuf>, Vec<ParaRenomear>),
+    Acabou,
+}
+
+impl Trabalho {
+    fn pasta(&self, p: &Path) -> PathBuf {
+        self.destino.clone().unwrap_or_else(|| p.parent().unwrap_or(Path::new("")).into())
+    }
+
+    /// "nome - sufixo.pdf" na pasta do resultado.
+    fn saida(&self, p: &Path, sufixo: &str) -> PathBuf {
+        self.pasta(p).join(format!("{}{sufixo}.pdf", sem_extensao(&nome(p))))
+    }
+
+    fn um(&self, p: &Path, motores: &Motores, andar: &mut dyn FnMut(&str, usize, usize) -> bool) -> Feito {
+        let so = |p: PathBuf| (vec![p], String::new());
+        match self.qual {
+            Qual::Converter => {
+                let r = converter(p, self.alvo, &self.pasta(p), &self.op, motores, &mut |e, f, t| {
+                    let texto = match e {
+                        Etapa::Paginas => "Lendo as páginas",
+                        Etapa::Reconhecendo => "Reconhecendo o texto",
+                        Etapa::Gravando => "Gravando",
+                    };
+                    andar(texto, f, t)
+                })?;
+                Ok((r, String::new()))
+            }
+            Qual::Dividir if self.cada_pagina => {
+                let base = sem_extensao(&nome(p)).to_string();
+                let pasta = livre(&self.pasta(p).join(format!("{base} - páginas")));
+                std::fs::create_dir(&pasta)?;
+                match separar(p, &pasta, &base, &mut |f, t| andar("Separando", f, t)) {
+                    Ok(l) => Ok((vec![pasta], plural(l.len(), "arquivo", "arquivos"))),
+                    Err(e) => {
+                        // A pasta é nova: só tem as páginas que já tinham saído
+                        let _ = std::fs::remove_dir_all(&pasta);
+                        Err(e)
+                    }
+                }
+            }
+            Qual::Dividir => {
+                let s = if self.intervalos.chars().count() <= 40 { format!(" - páginas {}", self.intervalos.replace(';', ",")) } else { " - páginas".into() };
+                extrair(p, &self.paginas, &self.saida(p, &s)).map(so)
+            }
+            Qual::Organizar => {
+                let ordem: Vec<usize> = self.ordem.iter().map(|x| x.0).collect();
+                let giros: Vec<(usize, i32)> = self.ordem.iter().filter(|x| x.1 > 0).map(|x| (x.0, x.1 as i32 * 90)).collect();
+                organizar(p, &ordem, &giros, &self.saida(p, " - organizado")).map(so)
+            }
+            Qual::Comprimir => {
+                let antes = std::fs::metadata(p)?.len();
+                let s = comprimir(p, &self.saida(p, " - menor"))?;
+                let depois = std::fs::metadata(&s)?.len();
+                if depois >= antes {
+                    // Uma cópia igual ou maior não serve para nada
+                    std::fs::remove_file(&s)?;
+                    return Ok((Vec::new(), "Já estava compacto".into()));
+                }
+                let menos = (100 - depois * 100 / antes.max(1)).max(1);
+                Ok((vec![s], format!("{}, {menos}% menor", tamanho_legivel(depois))))
+            }
+            Qual::Ler => {
+                let (s, f) = pdf_com_texto(p, &self.saida(p, " - com texto"), motores, &mut |f, t| andar("Reconhecendo o texto", f, t))?;
+                Ok(match s {
+                    Some(s) => (vec![s], format!("Texto em {}", plural(f.lidas.len(), "página", "páginas"))),
+                    None if f.sem_texto == 0 => (Vec::new(), "Já tem texto em todas as páginas".into()),
+                    None => (Vec::new(), "Nenhum texto encontrado".into()),
+                })
+            }
+            Qual::Senha if self.tirar => match tirar_senha(p, &self.senha, &self.saida(p, " - sem senha")) {
+                Err(Erro::Senha) => Err(Erro::Aviso("A senha não serviu neste arquivo.".into())),
+                r => r.map(so),
+            },
+            Qual::Senha => por_senha(p, &self.senha, &self.saida(p, " - com senha")).map(so),
+            _ => Err(Erro::Falhou("ferramenta sem trabalho".into())),
+        }
+    }
+
+    /// Todos os arquivos num PDF só.
+    fn juntos(&self, motores: &Motores, andar: &mut dyn FnMut(&str, usize, usize) -> bool) -> Feito {
+        let l = &self.arquivos;
+        let Some(primeiro) = l.first() else { return Err(Erro::Aviso("Escolha pelo menos um arquivo.".into())) };
+        let pasta = self.pasta(primeiro);
+        let s = if self.qual == Qual::Fotos {
+            let destino = if l.len() == 1 { self.saida(primeiro, "") } else { pasta.join("Imagens.pdf") };
+            let foto = |i: usize| -> Result<Vec<u8>, Erro> {
+                let r = std::fs::read(&l[i]).map_err(Erro::from).and_then(imagem::para_pdf);
+                r.map_err(|e| Erro::Aviso(format!("{}: {e}", nome(&l[i]))))
+            };
+            imagens_para_pdf(l.len(), foto, self.a4, &destino, &mut |f, t| andar("Juntando as fotos", f, t))?
+        } else {
+            // O que não é PDF vira um, numa pasta provisória que some no fim
+            let provisoria = Provisoria::nova()?;
+            let mut prontos = Vec::with_capacity(l.len());
+            for (i, p) in l.iter().enumerate() {
+                if !andar("Preparando", i, l.len()) {
+                    return Err(Erro::Cancelado);
+                }
+                if extensao(&nome(p)) == "pdf" {
+                    prontos.push(p.clone());
+                    continue;
+                }
+                let op = Opcoes { ocr: false, ..self.op.clone() };
+                let r = converter(p, "pdf", &provisoria.0, &op, motores, &mut |_, _, _| andar("Preparando", i, l.len()));
+                prontos.extend(r.map_err(|e| if e == Erro::Cancelado { e } else { Erro::Aviso(format!("{}: {}", nome(p), motivo(&e))) })?);
+            }
+            juntar(&prontos, &pasta.join("Documentos juntos.pdf"), &mut |f, t| andar("Juntando", f, t))?
+        };
+        Ok((vec![s], String::new()))
+    }
+
+    /// Faz o trabalho nesta thread. [parar] interrompe no próximo passo.
+    pub fn fazer(&self, motores: &Motores, parar: &AtomicBool, avisar: &dyn Fn(Novidade)) {
+        let segue = || !parar.load(Ordering::Relaxed);
+        let n = self.arquivos.len();
+        if self.qual == Qual::Renomear {
+            let pasta = self.arquivos.first().and_then(|p| p.parent()).unwrap_or(Path::new(""));
+            // A pasta pode ter mudado desde a prévia
+            let o = ocupados(pasta, &self.arquivos);
+            avisar(Novidade::Renomeou(aplicar(&self.arquivos, &self.propostas, &o, &mut |f, t| {
+                avisar(Novidade::Passo { texto: "Renomeando".into(), feito: f, total: t });
+            })));
+        } else if self.num_so {
+            let r = protegido(|| {
+                self.juntos(motores, &mut |t, feito, total| {
+                    avisar(Novidade::Passo { texto: t.into(), feito, total });
+                    segue()
+                })
+            });
+            avisar(Novidade::Conjunto(r));
+        } else {
+            for (i, p) in self.arquivos.iter().enumerate() {
+                if !segue() {
+                    break;
+                }
+                avisar(Novidade::Comecou(i));
+                let r = protegido(|| {
+                    self.um(p, motores, &mut |t, feito, total| {
+                        let texto = if n > 1 { format!("{t}, arquivo {} de {n}", i + 1) } else { t.into() };
+                        avisar(Novidade::Passo { texto, feito, total });
+                        segue()
+                    })
+                });
+                avisar(Novidade::Item(i, r));
+            }
+        }
+        avisar(Novidade::Acabou);
+    }
+}
+
+/// Uma pasta só deste trabalho, apagada no fim mesmo que ele falhe.
+struct Provisoria(PathBuf);
+
+impl Provisoria {
+    fn nova() -> Result<Self, Erro> {
+        let base = std::env::temp_dir().join(format!("Documentos {}", std::process::id()));
+        let p = livre(&base);
+        std::fs::create_dir(&p)?;
+        Ok(Provisoria(p))
+    }
+}
+
+impl Drop for Provisoria {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Um arquivo estragado que derruba um motor vira um erro dele, e não do programa.
+fn protegido(f: impl FnOnce() -> Feito) -> Feito {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(Err(Erro::Falhou("este arquivo não pôde ser lido até o fim".into())))
+}
+
+/// A mensagem para a linha de um arquivo. Nas ferramentas não existe "Salvar como".
+pub fn motivo(e: &Erro) -> String {
+    match e {
+        Erro::Senha => "Tem senha. Tire a senha antes, na ferramenta Senha.".into(),
+        e => e.to_string().replace(" ou use Salvar como", "").replace("Use Salvar como.", "Escolha outra pasta."),
+    }
+}
+
+/// Lê a data, o título e o autor de cada arquivo.
+pub fn ler_dentro(l: &[PathBuf]) -> Vec<ParaRenomear> {
+    l.iter()
+        .map(|p| {
+            let n = nome(p);
+            let m = std::panic::catch_unwind(|| metadados::ler(p, &Local)).unwrap_or_default();
+            let do_disco = || {
+                let d = std::fs::metadata(p).ok()?;
+                let t = d.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+                Some(t.as_millis() as i64)
+            };
+            let data = m.data.or_else(|| data_no_nome(&n, &Local)).or_else(do_disco);
+            ParaRenomear { nome: n, data, titulo: m.titulo, autor: m.autor }
+        })
+        .collect()
+}
+
+/// A primeira página, com [largura] pontos de imagem.
+pub fn previa(p: &Path, largura: f32) -> Option<Imagem> {
+    std::panic::catch_unwind(|| {
+        let d = leitor::abrir(p, "").ok()?;
+        let b = d.load_page(0).ok()?.bounds().ok()?;
+        pdf::desenhar(&d, 0, (largura / b.width().max(1.0)).min(8.0)).ok()
+    })
+    .ok()?
+}
+
+pub struct Tarefa {
+    pub qual: Qual,
+    pub parar: Arc<AtomicBool>,
+    pub texto: String,
+    pub feito: usize,
+    pub total: usize,
+}

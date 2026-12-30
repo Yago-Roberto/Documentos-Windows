@@ -9,6 +9,7 @@ use nucleo::arquivo::{nome, tamanho_legivel};
 use nucleo::conv::formatos::extensao;
 
 use crate::aba::{Aba, Fase, Ferramenta, LARGURA_MINI, PONTO};
+use crate::bancada::Qual;
 use crate::icones::Icone;
 use crate::janela::{Acao, App, Area, CORES, FERRAMENTAS, Lugar, PAPEL, Uso};
 use crate::tela::{Cor, FORTE, LEVE, Lado, NORMAL, R, Tela, r};
@@ -16,14 +17,14 @@ use crate::tela::{Cor, FORTE, LEVE, Lado, NORMAL, R, Tela, r};
 pub const REPOSITORIO: &str = "https://github.com/Yago-Roberto/Documentos-Windows";
 
 #[derive(Clone, Copy, PartialEq)]
-enum Estilo {
+pub enum Estilo {
     Simples,
     Escolhido,
     Primario,
     Desligado,
 }
 
-fn cor_do_tipo(e: &str) -> Cor {
+pub fn cor_do_tipo(e: &str) -> Cor {
     match e {
         "pdf" => 0x8A5F78,
         "epub" | "mobi" | "fb2" => 0x5B6F9C,
@@ -60,17 +61,28 @@ fn pasta(p: &std::path::Path) -> String {
 }
 
 impl App {
-    fn area(&mut self, r: R, acao: Acao, dica: &'static str) {
-        self.areas.push(Area { r, acao, dica });
+    pub fn area(&mut self, r: R, acao: Acao, dica: &'static str) {
+        // Dentro de uma lista rolada, só a parte que aparece recebe cliques
+        let r = match &self.corte {
+            Some(c) => {
+                let (x, y) = (r.x.max(c.x), r.y.max(c.y));
+                R { x, y, w: r.dir().min(c.dir()) - x, h: r.pe().min(c.pe()) - y }
+            }
+            None => r,
+        };
+        if r.w > 0.0 && r.h > 0.0 {
+            self.areas.push(Area { r, acao, dica });
+        }
     }
 
-    fn passa(&self, a: &R) -> bool {
-        (self.em_cima || !self.coberto()) && a.tem(self.mouse.0, self.mouse.1)
+    pub fn passa(&self, a: &R) -> bool {
+        let (x, y) = self.mouse;
+        (self.em_cima || !self.coberto()) && a.tem(x, y) && self.corte.is_none_or(|c| c.tem(x, y))
     }
 
     /// Botão arredondado; devolve a largura. Sem texto, é só o ícone.
     #[allow(clippy::too_many_arguments)]
-    fn botao(&mut self, x: f32, y: f32, h: f32, texto: &str, icone: Option<Icone>, e: Estilo, acao: Acao, dica: &'static str) -> f32 {
+    pub fn botao(&mut self, x: f32, y: f32, h: f32, texto: &str, icone: Option<Icone>, e: Estilo, acao: Acao, dica: &'static str) -> f32 {
         let t = self.tela.tema;
         let f = if e == Estilo::Primario { FORTE } else { NORMAL };
         let letra = if texto.is_empty() { 0.0 } else { self.tela.largura(texto, f, 14.0) };
@@ -105,7 +117,7 @@ impl App {
         w
     }
 
-    fn largura_botao(&self, texto: &str, icone: bool, forte: bool) -> f32 {
+    pub fn largura_botao(&self, texto: &str, icone: bool, forte: bool) -> f32 {
         self.tela.largura(texto, if forte { FORTE } else { NORMAL }, 14.0) + if icone { 52.0 } else { 36.0 }
     }
 
@@ -119,6 +131,8 @@ impl App {
         match self.lugar {
             Lugar::Recentes => self.pintar_recentes(),
             Lugar::Sobre => self.pintar_sobre(),
+            Lugar::Ferramentas => self.pintar_ferramentas(),
+            Lugar::Bancada(q) => self.pintar_bancada(q),
             Lugar::Documento(_) => self.pintar_documento(),
         }
         self.pintar_menu(h);
@@ -142,6 +156,8 @@ impl App {
         }
         let (w, h) = self.tamanho();
         if let Some((m, _)) = self.aviso.clone() {
+            // Nas ferramentas, o aviso não pode cobrir o botão principal
+            let w = if let Lugar::Bancada(_) = self.lugar { self.coluna_das_opcoes().0 + 40.0 } else { w };
             let m = self.tela.cabe(&m, NORMAL, 14.0, w - 120.0);
             let lw = self.tela.largura(&m, NORMAL, 14.0) + 44.0;
             let t = self.tela.tema;
@@ -166,9 +182,14 @@ impl App {
         let w = self.largura_menu() - 16.0;
         // As listas roladas não podem aparecer atrás do menu
         self.tela.cheio(r(0.0, 0.0, w + 16.0, h), self.tela.tema.fundo);
-        for (y, i, t, l) in [(8.0, Icone::Relogio, "Recentes", Lugar::Recentes), (h - 56.0, Icone::Info, "Sobre", Lugar::Sobre)] {
+        for (y, i, t, l) in [
+            (8.0, Icone::Relogio, "Recentes", Lugar::Recentes),
+            (56.0, Icone::Ferramentas, "Ferramentas", Lugar::Ferramentas),
+            (104.0, Icone::Converter, "Conversor", Lugar::Bancada(Qual::Converter)),
+            (h - 56.0, Icone::Info, "Sobre", Lugar::Sobre),
+        ] {
             let a = r(8.0, y, w, 44.0);
-            let ativo = self.lugar == l;
+            let ativo = self.lugar == l || matches!((self.lugar, l), (Lugar::Bancada(q), Lugar::Ferramentas) if q != Qual::Converter);
             let t0 = self.tela.tema;
             if ativo || self.passa(&a) {
                 self.tela.redondo(a, 22.0, t0.alto);
