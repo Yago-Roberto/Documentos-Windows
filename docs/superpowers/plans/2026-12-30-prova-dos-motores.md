@@ -50,6 +50,6 @@ Arquivos: `nucleo/src/ocr.rs`, `nucleo/tests/ocr.rs`, `scripts/motores.sh`.
 Arquivos: `app/src/main.rs`, `.github/workflows/ci.yml`.
 
 - [x] Janela que mostra a primeira página de um arquivo, com autoteste (`DOCUMENTOS_AUTOTESTE=1`).
-- [ ] GitHub Actions em Windows: compilar, rodar os testes, rodar o autoteste e confirmar que o `.exe` não pede o Visual C++.
+- [x] GitHub Actions em Windows: compilar, rodar os testes, rodar o autoteste e confirmar que o `.exe` não pede o Visual C++.
 
 **Pronto quando** as quatro tarefas passam no Windows. Se o MuPDF falhar, o trabalho para e o desenho é revisto.
