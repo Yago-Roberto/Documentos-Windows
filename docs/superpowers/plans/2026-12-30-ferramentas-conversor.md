@@ -28,4 +28,4 @@ O estado de cada bancada, o que impede de começar e a thread do trabalho.
 
 ### 4. Prova
 - [x] O autoteste usa cada ferramenta pela janela e confere os arquivos gerados.
-- [ ] GitHub Actions verde no Linux e no Windows.
+- [x] GitHub Actions verde no Linux e no Windows.
