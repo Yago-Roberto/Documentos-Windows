@@ -261,11 +261,21 @@ pub fn comprimir(origem: &Path, destino: &Path) -> Result<PathBuf, Erro> {
 /// tem o formato da imagem.
 pub fn imagens_para_pdf(
     quantas: usize,
-    mut imagem: impl FnMut(usize) -> Result<Vec<u8>, Erro>,
+    imagem: impl FnMut(usize) -> Result<Vec<u8>, Erro>,
     a4: bool,
     destino: &Path,
-    mut progresso: Progresso,
+    progresso: Progresso,
 ) -> Result<PathBuf, Erro> {
+    salvar(&album(quantas, imagem, a4, progresso)?, destino)
+}
+
+/// O PDF de [`imagens_para_pdf`], ainda na memória.
+pub(crate) fn album(
+    quantas: usize,
+    mut imagem: impl FnMut(usize) -> Result<Vec<u8>, Erro>,
+    a4: bool,
+    mut progresso: Progresso,
+) -> Result<PdfDocument, Erro> {
     const MARGEM: f32 = 28.0;
     if quantas == 0 {
         return aviso("Escolha pelo menos uma imagem.");
@@ -296,7 +306,7 @@ pub fn imagens_para_pdf(
         let p = d.add_object(&p)?;
         d.insert_page(d.page_count()?, &p)?;
     }
-    salvar(&d, destino)
+    Ok(d)
 }
 
 fn abrir_original(p: &Path) -> Result<PdfDocument, Erro> {

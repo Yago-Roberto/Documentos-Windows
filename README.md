@@ -4,8 +4,9 @@ Leitor, editor e conversor de PDF para Windows, sem instalação e sem internet.
 [Documentos](https://github.com/Yago-Roberto/Documentos), do Android, e cuida do PDF e dos arquivos que o Office e o AutoCAD
 não abrem.
 
-**Situação:** em construção. Por enquanto existe só a prova dos motores: uma janela que mostra a primeira página de um
-arquivo. O que o programa vai fazer está no [desenho](docs/superpowers/specs/2026-12-30-documentos-windows-design.md).
+**Situação:** em construção. O núcleo já lê, edita, converte e reconhece texto, com testes no Windows e no Linux. A janela
+ainda é só uma prova, que mostra a primeira página de um arquivo. O que o programa vai fazer está no
+[desenho](docs/superpowers/specs/2026-12-30-documentos-windows-design.md).
 
 ## Compilar
 
@@ -21,7 +22,8 @@ O programa procura a pasta `motores` ao lado do executável.
 
 ## Estrutura
 
-- `nucleo/`: PDF (`pdf.rs`), fotos HEIC e AVIF (`foto.rs`) e reconhecimento de texto (`ocr.rs`), sem telas.
+- `nucleo/`: tudo que não tem tela. `editor.rs`, `tarja.rs` e `ferramentas.rs` mudam PDFs; `conversor.rs` converte, com os
+  formatos em `conv/`; `ocr.rs` e `reconhecer.rs` leem texto em digitalizações e fotos; `gravar.rs` protege os arquivos.
 - `app/`: a janela, em FLTK.
 
 O comportamento foi copiado do Documentos para Android no commit `d9c09de`.

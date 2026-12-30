@@ -20,6 +20,17 @@ const CSS: &str = "body{font:17px/1.6 system-ui,'Segoe UI',Roboto,sans-serif;max
     .t{overflow-x:auto}table{border-collapse:collapse;margin:1em 0}td,th{border:1px solid #c9cdd4;padding:.4em .7em;text-align:left;vertical-align:top}th{background:#eef0f4}\
     pre{background:#f3f4f6;padding:1em;border-radius:8px;overflow:auto}code{font:0.9em ui-monospace,Consolas,monospace}blockquote{border-left:4px solid #c9cdd4;margin:1em 0;padding-left:1em;color:#555b66}";
 
+/// Folha de estilo para o MuPDF, que só entende uma parte do CSS.
+const CSS_PDF: &str = "@page{margin:48pt 54pt}body{font-family:sans-serif;font-size:11pt;line-height:1.4;margin:0}\
+    h1{font-size:20pt}h2{font-size:16pt}h3{font-size:13pt}h4,h5,h6{font-size:11pt}h1,h2,h3,h4,h5,h6{line-height:1.25;margin:14pt 0 6pt}p{margin:0 0 7pt}\
+    table{border-collapse:collapse;margin:6pt 0 12pt}td,th{border:0.5pt solid #8a9099;padding:3pt 6pt;text-align:left;vertical-align:top}th{background-color:#eef0f4;font-weight:bold}\
+    pre{background-color:#f3f4f6;padding:6pt;margin:0 0 7pt}pre,code{font-family:monospace;font-size:9.5pt}blockquote{margin:0 0 7pt 0;padding-left:10pt;border-left:2pt solid #c9cdd4;color:#555b66}";
+
+/// Página para o MuPDF diagramar em folhas.
+pub(crate) fn para_folhas(d: &Doc) -> String {
+    format!("<html><head><title>{}</title><style>{CSS_PDF}</style></head><body>{}</body></html>", xml(&d.titulo), corpo(&d.blocos, &mut embutida))
+}
+
 /// Endereço "data:" com a imagem inteira dentro.
 fn embutida(f: &Figura) -> String {
     format!("data:{};base64,{}", f.mime(), base64::engine::general_purpose::STANDARD.encode(&f.bytes))

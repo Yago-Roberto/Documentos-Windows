@@ -60,7 +60,7 @@ pub struct PaginaOcr {
     pub linhas: Vec<LinhaOcr>,
 }
 
-fn angulo(mut a: f32) -> f32 {
+pub(crate) fn angulo(mut a: f32) -> f32 {
     while a > PI {
         a -= 2.0 * PI;
     }
@@ -163,7 +163,6 @@ impl Ocr {
         if caixas.is_empty() {
             return Ok(PaginaOcr { w: img.w, h: img.h, ang: 0.0, linhas: vec![] });
         }
-        let cancelado = || Erro::Falhou("cancelado".into());
         // A inclinação vem das linhas compridas; caixas curtas, como um "9", não dizem nada sozinhas
         let mut longas: Vec<&Caixa> = caixas.iter().filter(|c| c.w > c.h * 3.0).collect();
         if longas.is_empty() {
@@ -188,7 +187,7 @@ impl Ocr {
         }
         if duvida {
             if !seguir() {
-                return Err(cancelado());
+                return Err(Erro::Cancelado);
             }
             let (mut reta, mut virada) = (0.0, 0.0);
             for a in &amostra {
@@ -203,7 +202,7 @@ impl Ocr {
         let mut linhas = vec![];
         for a in &caixas {
             if !seguir() {
-                return Err(cancelado());
+                return Err(Erro::Cancelado);
             }
             let dif = (a.ang - ang).sin().abs();
             let l = if a.w > a.h * 2.5 && dif > 0.7 {

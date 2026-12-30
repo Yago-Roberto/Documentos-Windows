@@ -4,9 +4,8 @@
 
 use std::path::Path;
 
-use mupdf::document_writer::DocumentWriter;
-use mupdf::pdf::{Encryption, PdfDocument, PdfWriteOptions};
-use mupdf::{Colorspace, Document, Matrix, Outline, TextPageFlags};
+use mupdf::pdf::{Encryption, LinkAction, PdfAction, PdfDestination, PdfDocument, PdfLink, PdfPage, PdfWriteOptions};
+use mupdf::{Colorspace, Document, Link, Matrix, Outline, Pixmap, TextPageFlags};
 
 use crate::selecao::{Letra, LinhaTexto, TextoDaPagina};
 use crate::{Erro, Imagem, aviso};
@@ -51,33 +50,69 @@ fn conferir(mut d: Document) -> Result<Document, Erro> {
 pub fn desenhar(d: &Document, pagina: i32, escala: f32) -> Result<Imagem, Erro> {
     let p = d.load_page(pagina)?;
     let m = p.to_pixmap(&Matrix::new_scale(escala, escala), &Colorspace::device_rgb(), false, true)?;
-    let (w, h, n) = (m.width() as usize, m.height() as usize, m.n() as usize);
-    let passo = m.stride() as usize;
-    let s = m.samples();
-    let mut rgb = Vec::with_capacity(w * h * 3);
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * passo + x * n;
-            rgb.extend_from_slice(&s[i..i + 3]);
+    Ok(Imagem::do_mapa(&m))
+}
+
+impl Imagem {
+    /// Os pontos de um desenho do MuPDF em RGB.
+    pub(crate) fn do_mapa(m: &Pixmap) -> Imagem {
+        let (w, h, n) = (m.width() as usize, m.height() as usize, m.n() as usize);
+        let passo = m.stride() as usize;
+        let s = m.samples();
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * passo + x * n;
+                rgb.extend_from_slice(&s[i..i + 3]);
+            }
         }
+        Imagem { w, h, rgb }
     }
-    Ok(Imagem { w, h, rgb })
+}
+
+/// Uma página HTML diagramada em folhas A4.
+pub fn abrir_html(html: &str, deitada: bool) -> Result<Document, Erro> {
+    let mut d = Document::from_copied_bytes(html.as_bytes(), "text/html")?;
+    let (w, h) = if deitada { (A4.1, A4.0) } else { A4 };
+    d.layout(w, h, 11.0)?;
+    Ok(d)
 }
 
 /// Diagrama uma página HTML em folhas A4 e grava um PDF.
 pub fn html_para_pdf(html: &str, saida: &Path, deitada: bool) -> Result<(), Erro> {
-    let mut d = Document::from_copied_bytes(html.as_bytes(), "text/html")?;
-    let (w, h) = if deitada { (A4.1, A4.0) } else { A4 };
-    d.layout(w, h, 11.0)?;
-    let mut g = DocumentWriter::new(caminho(saida)?, "pdf", "compress")?;
+    Ok(como_pdf(&abrir_html(html, deitada)?)?.save_with_options(caminho(saida)?, opcoes())?)
+}
+
+/// As páginas de um documento de outro formato num PDF na memória, com os links e o sumário.
+pub fn como_pdf(d: &Document) -> Result<PdfDocument, Erro> {
+    let mut r = d.convert_to_pdf(0, -1, 0)?;
+    // Links e sumário ajudam, mas um estragado não pode impedir a conversão
     for i in 0..d.page_count()? {
-        let p = d.load_page(i)?;
-        let folha = g.begin_page(p.bounds()?)?;
-        p.run(&folha, &Matrix::IDENTITY)?;
-        folha.end()?;
+        let links: Vec<PdfLink> = d.load_page(i)?.links().into_iter().flatten().filter_map(link).collect();
+        if !links.is_empty() {
+            let _ = PdfPage::try_from(r.load_page(i)?)?.add_links(&mut r, &links);
+        }
     }
-    g.close()?;
-    Ok(())
+    if let Ok(s) = d.outlines()
+        && !s.is_empty()
+    {
+        let _ = r.set_outlines(&s);
+    }
+    Ok(r)
+}
+
+fn link(l: Link) -> Option<PdfLink> {
+    let acao = match l.dest {
+        Some(x) => PdfAction::GoTo(PdfDestination::Page { page: x.loc.page_number, kind: x.kind }),
+        None if web(&l.uri) => PdfAction::Uri(l.uri),
+        None => return None,
+    };
+    Some(PdfLink { bounds: l.bounds, action: LinkAction::Action(acao) })
+}
+
+/// Endereço que se pode abrir fora do documento.
+pub(crate) fn web(uri: &str) -> bool {
+    ["http://", "https://", "mailto:"].iter().any(|p| uri.starts_with(p))
 }
 
 /// Largura e altura de cada página, em pontos.
@@ -169,11 +204,16 @@ pub(crate) fn opcoes() -> PdfWriteOptions {
     o
 }
 
+/// Como [`abrir`], para as ferramentas e o conversor: um arquivo protegido vira uma mensagem que diz o que fazer.
+pub fn abrir_sem_senha(p: &Path) -> Result<Document, Erro> {
+    match abrir(p) {
+        Err(Erro::Senha) => aviso("Este arquivo tem senha. Tire a senha em Ferramentas e tente de novo."),
+        d => d,
+    }
+}
+
 /// Abre o arquivo para uma ferramenta, como PDF. O que não é PDF é convertido na memória.
 pub fn abrir_como_pdf(p: &Path) -> Result<PdfDocument, Erro> {
-    let d = match abrir(p) {
-        Err(Erro::Senha) => return aviso("Este arquivo tem senha. Tire a senha em Ferramentas e tente de novo."),
-        d => d?,
-    };
-    if d.is_pdf() { Ok(PdfDocument::try_from(d)?) } else { Ok(d.convert_to_pdf(0, -1, 0)?) }
+    let d = abrir_sem_senha(p)?;
+    if d.is_pdf() { Ok(PdfDocument::try_from(d)?) } else { como_pdf(&d) }
 }
