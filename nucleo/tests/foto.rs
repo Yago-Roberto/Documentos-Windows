@@ -9,7 +9,7 @@ fn confere(dados: &[u8]) {
     assert_eq!((i.w, i.h), (256, 192));
     for (x, y, cor) in [(40, 40, [200, 30, 30]), (210, 40, [30, 160, 40]), (40, 150, [30, 60, 200]), (210, 150, [240, 240, 240])] {
         let p = i.ponto(x, y);
-        assert!((0..3).all(|k| (p[k] as i32 - cor[k] as i32).abs() <= 12), "em {x},{y} saiu {p:?}, esperado {cor:?}");
+        assert!((0..3).all(|k| (p[k] as i32 - cor[k]).abs() <= 12), "em {x},{y} saiu {p:?}, esperado {cor:?}");
     }
 }
 

@@ -24,10 +24,19 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$DESTINO"
 "$PY" -m pip download -q --no-deps --only-binary=:all: -d "$TMP" "rapidocr==$RAPIDOCR"
 "$PY" -m pip download -q --no-deps --only-binary=:all: --python-version 3.12 --platform "$PLAT" -d "$TMP" "onnxruntime==$ORT"
-unzip -qj "$TMP"/rapidocr-*.whl "rapidocr/models/PP-OCRv6_det_small.onnx" "rapidocr/models/PP-OCRv6_rec_small.onnx" -d "$TMP"
+# O bash do GitHub Actions no Windows não tem o unzip, por isso o Python extrai.
+# Uso: extrai pacote.whl pasta arquivo... (sem as pastas de dentro do pacote)
+extrai() {
+  "$PY" -c 'import os, shutil, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    for nome in sys.argv[3:]:
+        with z.open(nome) as de, open(os.path.join(sys.argv[2], os.path.basename(nome)), "wb") as para:
+            shutil.copyfileobj(de, para)' "$@"
+}
+extrai "$TMP"/rapidocr-*.whl "$TMP" "rapidocr/models/PP-OCRv6_det_small.onnx" "rapidocr/models/PP-OCRv6_rec_small.onnx"
 if [ "$LIB" = "onnxruntime.dll" ]; then DENTRO="onnxruntime/capi/onnxruntime.dll"; else DENTRO="onnxruntime/capi/libonnxruntime.so.$ORT"; fi
-unzip -qj "$TMP"/onnxruntime-*.whl "$DENTRO" -d "$TMP"
-unzip -qjo "$TMP"/onnxruntime-*.whl "onnxruntime/LICENSE" "onnxruntime/ThirdPartyNotices.txt" -d "$DESTINO"
+extrai "$TMP"/onnxruntime-*.whl "$TMP" "$DENTRO"
+extrai "$TMP"/onnxruntime-*.whl "$DESTINO" "onnxruntime/LICENSE" "onnxruntime/ThirdPartyNotices.txt"
 mv "$TMP/PP-OCRv6_det_small.onnx" "$DESTINO/deteccao.onnx"
 mv "$TMP/PP-OCRv6_rec_small.onnx" "$DESTINO/leitura.onnx"
 mv "$TMP/$(basename "$DENTRO")" "$DESTINO/$LIB"

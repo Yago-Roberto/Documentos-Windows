@@ -60,7 +60,7 @@ impl Imagem {
     /// Cópia girada em quartos de volta no sentido horário.
     pub fn girada(&self, quartos: usize) -> Imagem {
         let q = quartos % 4;
-        let (w, h) = if q % 2 == 0 { (self.w, self.h) } else { (self.h, self.w) };
+        let (w, h) = if q.is_multiple_of(2) { (self.w, self.h) } else { (self.h, self.w) };
         let mut rgb = Vec::with_capacity(w * h * 3);
         for y in 0..h {
             for x in 0..w {
