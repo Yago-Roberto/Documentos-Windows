@@ -139,4 +139,7 @@ jobs:
           (cd Documentos-Windows-portatil && zip -qr "$GITHUB_WORKSPACE/Documentos-$v-portatil.zip" Documentos)
           mv "Documentos-Windows-instalador/Documentos-$v-instalador.exe" .
           sha256sum "Documentos-$v-instalador.exe" "Documentos-$v-portatil.zip" | tee SHA256.txt
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Documentos $v" --notes-file "docs/versoes/$v.md" "Documentos-$v-instalador.exe" "Documentos-$v-portatil.zip" SHA256.txt
+          # Quem cria a tag pela página do GitHub já cria o Release junto, ainda sem os arquivos
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --notes ""
+          gh release upload "$GITHUB_REF_NAME" --clobber "Documentos-$v-instalador.exe" "Documentos-$v-portatil.zip" SHA256.txt
+          gh release edit "$GITHUB_REF_NAME" --title "Documentos $v" --notes-file "docs/versoes/$v.md"
