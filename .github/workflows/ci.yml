@@ -71,6 +71,38 @@ jobs:
           Get-Content -Encoding utf8 saida.txt, erros.txt
           if (-not (Select-String -Path saida.txt -Pattern "AUTOTESTE: tudo certo" -Quiet)) { Write-Error "o autoteste não chegou ao fim"; exit 1 }
           exit $p.ExitCode
+      - name: Instalador, instalado e removido
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $s = "$env:RUNNER_TEMP/instalador"
+          & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" /Qp "/DVersao=$v" "/DPasta=$env:PASTA" "/O$s" scripts/instalador.iss
+          if ($LASTEXITCODE) { exit 1 }
+          "INSTALADOR=$s" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Get-ChildItem $s | Format-Table Length, Name
+          $d = "$env:RUNNER_TEMP/Instalação de prova"
+          $p = Start-Process -FilePath (Get-ChildItem "$s/*.exe").FullName -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS="abrircom"', "/DIR=`"$d`""
+          if ($p.ExitCode) { Write-Error "o instalador saiu com $($p.ExitCode)"; exit 1 }
+          foreach ($f in "documentos.exe", "LICENCAS.txt", "motores/onnxruntime.dll", "motores/deteccao.onnx", "motores/leitura.onnx") {
+            if ((Get-FileHash "$d/$f").Hash -ne (Get-FileHash "$env:PASTA/$f").Hash) { Write-Error "$f não foi instalado direito"; exit 1 }
+          }
+          $atalho = "$env:APPDATA/Microsoft/Windows/Start Menu/Programs/Documentos.lnk"
+          $chave = "HKCU:/Software/Classes/Documentos.Arquivo/shell/open/command"
+          if (-not (Test-Path $atalho)) { Write-Error "sem atalho no menu Iniciar"; exit 1 }
+          if (-not (Test-Path $chave)) { Write-Error "não entrou no Abrir com"; exit 1 }
+          (Get-ItemProperty $chave)."(default)"
+          Start-Process -FilePath "$d/unins000.exe" -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          # O desinstalador termina o serviço numa cópia dele mesmo
+          for ($i = 0; $i -lt 30 -and (Test-Path "$d/documentos.exe"); $i++) { Start-Sleep 1 }
+          if ((Test-Path "$d/documentos.exe") -or (Test-Path $atalho) -or (Test-Path $chave)) { Write-Error "a remoção deixou restos"; exit 1 }
+          "Instalou e removeu"
+      - name: O instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Documentos-Windows-instalador
+          path: ${{ env.INSTALADOR }}
+          if-no-files-found: error
       - name: O pacote portátil
         uses: actions/upload-artifact@v4
         with:

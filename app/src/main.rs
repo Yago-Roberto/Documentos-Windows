@@ -21,6 +21,12 @@ use guardado::{Janela, Pastas, entregar};
 use nucleo::Erro;
 
 fn main() {
+    // O instalador usa estes dois, para a lista do "Abrir com" ter um dono só
+    match std::env::args().nth(1).as_deref() {
+        Some("--entrar-no-abrir-com") => std::process::exit(win::entrar_no_abrir_com(&janela::TIPOS).is_err().into()),
+        Some("--sair-do-abrir-com") => return win::sair_do_abrir_com(&janela::TIPOS),
+        _ => {}
+    }
     let r = if std::env::var_os("DOCUMENTOS_AUTOTESTE").is_some() {
         autoteste::rodar().map(|()| println!("AUTOTESTE: tudo certo"))
     } else {

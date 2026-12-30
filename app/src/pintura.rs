@@ -385,7 +385,7 @@ impl App {
             self.tela.escrever("Abrir com", x, y + 8.0, FORTE, 15.0, t.texto, Lado::Esquerda);
             let s = match (esta, daqui) {
                 (false, _) => "Acrescenta o Documentos à lista do \"Abrir com\" do Windows. Os programas padrão não mudam.",
-                (true, true) => "O Documentos está na lista do \"Abrir com\". Tire antes de apagar a pasta do programa.",
+                (true, true) => "O Documentos está na lista do \"Abrir com\".",
                 _ => "O \"Abrir com\" aponta para outra pasta. Acrescente de novo para usar esta cópia.",
             };
             y += 24.0;

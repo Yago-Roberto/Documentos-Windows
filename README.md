@@ -12,9 +12,9 @@ troca o formato de vários arquivos de uma vez. O que o programa faz está no
 ## Baixar
 
 Entre no GitHub com a sua conta, abra a última execução verde em
-[Actions](https://github.com/Yago-Roberto/Documentos-Windows/actions) e baixe `Documentos-Windows-portatil`. Extraia a pasta e
-abra o `documentos.exe`. Precisa do Windows 10 ou 11 de 64 bits. O Windows avisa que o programa não tem assinatura digital: clique
-em "Mais informações" e em "Executar assim mesmo".
+[Actions](https://github.com/Yago-Roberto/Documentos-Windows/actions) e baixe `Documentos-Windows-instalador`, que instala só
+para o seu usuário, sem pedir administrador, ou `Documentos-Windows-portatil`, uma pasta para extrair e abrir sem instalar.
+Precisa do Windows 10 ou 11 de 64 bits. O Windows avisa que o programa não tem assinatura digital: clique em "Mais informações" e em "Executar assim mesmo".
 
 ## Compilar
 

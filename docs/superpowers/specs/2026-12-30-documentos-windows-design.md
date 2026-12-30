@@ -132,6 +132,7 @@ Os testes de unidade do Android são reescritos junto com cada parte e servem de
 
 ### Pacote
 - Uma pasta em `.zip` para Windows 10 e 11 de 64 bits, sem instalação e sem pedir administrador.
+- Um instalador (Inno Setup), só para o usuário e também sem administrador, com atalho no menu Iniciar e remoção pelo Windows.
 - Uma opção dentro do app acrescenta e retira o Documentos do "Abrir com" dos formatos que ele lê, só para o usuário.
 - Sem certificado de assinatura, o Windows mostra o aviso do SmartScreen na primeira abertura.
 - Inclui as licenças dos componentes e o endereço do código-fonte, como pede a AGPL do MuPDF.

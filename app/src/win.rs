@@ -128,11 +128,20 @@ mod sistema {
         r == 0 && claro == 0
     }
 
-    pub fn barra_de_titulo(janela: *mut c_void, escura: bool) {
+    /// Pinta a barra de título com as cores do programa. No Windows 10 só dá para escolher entre clara e escura.
+    pub fn barra_de_titulo(janela: *mut c_void, escura: bool, fundo: u32, texto: u32) {
         const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
-        let v = i32::from(escura);
-        // SAFETY: a janela existe e o valor é um BOOL de 4 bytes. Num Windows antigo a chamada só devolve erro.
-        unsafe { DwmSetWindowAttribute(janela, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const v).cast(), 4) };
+        const DWMWA_CAPTION_COLOR: u32 = 35;
+        const DWMWA_TEXT_COLOR: u32 = 36;
+        // O Windows guarda as cores ao contrário: azul, verde e vermelho
+        let cor = |c: u32| (c & 0xFF) << 16 | c & 0xFF00 | c >> 16 & 0xFF;
+        for (qual, v) in [(DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(escura)), (DWMWA_CAPTION_COLOR, cor(fundo)), (DWMWA_TEXT_COLOR, cor(texto))] {
+            // SAFETY: a janela existe e os valores têm 4 bytes. Um Windows que não conhece o atributo só devolve erro.
+            let r = unsafe { DwmSetWindowAttribute(janela, qual, (&raw const v).cast(), 4) };
+            if r != 0 {
+                eprintln!("barra de título: atributo {qual}, {r:#x}");
+            }
+        }
     }
 
     pub fn abrir_fora(alvo: &OsStr) -> bool {
@@ -164,7 +173,7 @@ mod sistema {
     pub fn escuro() -> bool {
         false
     }
-    pub fn barra_de_titulo(_: *mut c_void, _: bool) {}
+    pub fn barra_de_titulo(_: *mut c_void, _: bool, _: u32, _: u32) {}
     pub fn abrir_fora(alvo: &OsStr) -> bool {
         std::process::Command::new("xdg-open").arg(alvo).spawn().is_ok()
     }

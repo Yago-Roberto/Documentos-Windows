@@ -467,7 +467,8 @@ impl App {
         if self.pref.maximizada {
             self.janela.maximize();
         }
-        win::barra_de_titulo(self.janela.raw_handle() as _, self.tela.tema.escuro);
+        let t = self.tela.tema;
+        win::barra_de_titulo(self.janela.raw_handle() as _, t.escuro, t.fundo, t.texto);
     }
 
     /// Passa as cores do tema para os campos do FLTK.
@@ -509,7 +510,7 @@ impl App {
         if tema != self.tela.tema || esc != self.tela.esc {
             self.tela.mudar(esc, tema);
             self.vestir();
-            win::barra_de_titulo(self.janela.raw_handle() as _, tema.escuro);
+            win::barra_de_titulo(self.janela.raw_handle() as _, tema.escuro, tema.fundo, tema.texto);
             for a in self.abas.iter_mut().chain(self.bancadas.values_mut().filter_map(|b| b.folhas.as_mut())) {
                 a.esquecer_desenhos();
             }
