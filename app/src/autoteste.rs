@@ -95,10 +95,25 @@ impl Prova {
     /// Clica no botão que faz [acao]; é erro se ele não está na tela ou está coberto.
     fn clicar(&self, acao: &Acao) -> Result<(), Erro> {
         self.descansar();
-        let onde = {
+        let ver = || {
             let a = self.eu.borrow();
-            a.vivas().iter().rev().find(|x| x.acao == *acao).map(|x| (x.r.cx(), x.r.cy()))
+            a.vivas().iter().rev().find(|x| x.acao == *acao && x.r.h > 12.0).map(|x| (x.r.cx(), x.r.cy()))
         };
+        let mut onde = ver();
+        if onde.is_none() && matches!(self.eu.borrow().lugar, Lugar::Bancada(_)) {
+            // Nas opções que não cabem na janela, rola do começo ao fim até achar
+            let x = self.eu.borrow().coluna_das_opcoes().0 + 20.0;
+            self.mandar(Evento::Roda { x, y: 250.0, dx: 0.0, dy: -100.0 });
+            for _ in 0..40 {
+                self.descansar();
+                onde = ver();
+                let fim = self.eu.borrow_mut().bancada().is_none_or(|b| b.rolagem_opcoes >= b.maximo.1);
+                if onde.is_some() || fim {
+                    break;
+                }
+                self.mandar(Evento::Roda { x, y: 250.0, dx: 0.0, dy: 1.0 });
+            }
+        }
         let Some((x, y)) = onde else { return falha(format!("o botão {acao:?} não está na tela")) };
         let (w, h) = self.eu.borrow().tamanho();
         if x < 0.0 || y < 0.0 || x > w || y > h {
