@@ -680,7 +680,22 @@ fn configuracoes(p: &mut Prova, pastas: &Pastas) -> Result<(), Erro> {
 /// A barra de título é do programa, mas quem arrasta, maximiza e redimensiona é o Windows.
 fn moldura(p: &mut Prova) -> Result<(), Erro> {
     if !p.eu.borrow().moldura {
-        return if cfg!(windows) { falha("a barra de título do programa não entrou") } else { Ok(()) };
+        if cfg!(windows) {
+            return falha("a barra de título do programa não entrou");
+        }
+        // Aqui os botões não mudam a janela, mas o clique tem de chegar neles
+        p.eu.borrow_mut().moldura = true;
+        p.foto("botões da janela")?;
+        let w = p.eu.borrow().tamanho().0;
+        p.mandar(Evento::Apertou { x: w - 70.0, y: 20.0, botao: 1, cliques: 0 });
+        p.mandar(Evento::Moveu { x: w - 68.0, y: 21.0 });
+        let (dentro, fora) = (p.eu.borrow().botao_solto(w - 68.0, 21.0), p.eu.borrow().botao_solto(w / 2.0, 300.0));
+        p.mandar(Evento::Soltou { x: w - 68.0, y: 21.0 });
+        p.eu.borrow_mut().moldura = false;
+        if dentro != Some(Acao::Janela(Botao::Maximizar)) || fora.is_some() {
+            return falha(format!("soltar o mouse no botão de maximizar deu {dentro:?}, e fora dele, {fora:?}"));
+        }
+        return Ok(());
     }
     p.descansar();
     let (w, h) = p.eu.borrow().tamanho();

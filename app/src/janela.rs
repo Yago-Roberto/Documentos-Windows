@@ -1728,6 +1728,9 @@ impl App {
             return self.escolher_cursor(agora);
         }
         self.sujo = true;
+        if let Some(Arraste::Janela(_)) = self.arraste {
+            return;
+        }
         let mut arraste = self.arraste.take();
         let barra = self.barra_de_rolagem();
         let papel = self.areas.iter().find(|a| a.dica == "papel").map(|a| a.r);
@@ -1836,7 +1839,7 @@ impl App {
     }
 
     /// O botão da janela que o mouse apertou, se ele soltou em cima do mesmo.
-    fn botao_solto(&self, x: f32, y: f32) -> Option<Acao> {
+    pub fn botao_solto(&self, x: f32, y: f32) -> Option<Acao> {
         let Some(Arraste::Janela(b)) = self.arraste else { return None };
         self.area_em(x, y).map(|i| self.areas[i].acao.clone()).filter(|a| *a == Acao::Janela(b))
     }
