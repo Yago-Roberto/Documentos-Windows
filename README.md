@@ -4,7 +4,7 @@ Leitor, editor e conversor de PDF para Windows, sem instalação e sem internet.
 [Documentos](https://github.com/Yago-Roberto/Documentos), do Android, e cuida do PDF e dos arquivos que o Office e o AutoCAD
 não abrem.
 
-**Situação:** versão 0.1.1. Lê e edita: abas, busca, comentários, formas, medidas com escala, páginas, assinatura, formulários, tarja e impressão.
+**Situação:** versão 0.2.0. Lê e edita: abas, busca, comentários, formas, medidas com escala, páginas, assinatura, formulários, tarja e impressão.
 As ferramentas criam, juntam, dividem, organizam, comparam e comprimem PDFs, reconhecem texto, põem marca-d'água, cabeçalho e
 senha, limpam dados ocultos e renomeiam em lote, e o conversor troca o formato de vários arquivos de uma vez. O que o programa faz
 está no [desenho](docs/superpowers/specs/2026-12-30-documentos-windows-design.md) e nas
