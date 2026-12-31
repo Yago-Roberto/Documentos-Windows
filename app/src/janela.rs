@@ -221,6 +221,8 @@ enum Arraste {
     Barra { folga: f32 },
     /// O controle de zoom.
     Zoom,
+    /// Um botão da janela, que só vale quando o mouse solta em cima dele.
+    Janela(Botao),
     Posta { dx: f32, dy: f32 },
     Tamanho,
     Assinatura,
@@ -1605,6 +1607,10 @@ impl App {
                     self.arraste = Some(Arraste::Folha { de: *de, x, y, andou: false });
                     return None;
                 }
+                if let Acao::Janela(b) = acao {
+                    self.arraste = Some(Arraste::Janela(b));
+                    return None;
+                }
                 return Some(acao);
             }
             if self.areas[i].dica != "papel" {
@@ -1827,6 +1833,12 @@ impl App {
             _ => {}
         }
         self.arraste = arraste;
+    }
+
+    /// O botão da janela que o mouse apertou, se ele soltou em cima do mesmo.
+    fn botao_solto(&self, x: f32, y: f32) -> Option<Acao> {
+        let Some(Arraste::Janela(b)) = self.arraste else { return None };
+        self.area_em(x, y).map(|i| self.areas[i].acao.clone()).filter(|a| *a == Acao::Janela(b))
     }
 
     fn soltou(&mut self, x: f32, y: f32) {
@@ -2899,8 +2911,9 @@ fn evento(eu: &Eu, e: Evento) {
                 None
             }
             Evento::Soltou { x, y } => {
+                let acao = a.botao_solto(x, y);
                 a.soltou(x, y);
-                None
+                acao
             }
             Evento::Saiu => {
                 (a.mouse, a.sujo) = ((-1.0, -1.0), true);

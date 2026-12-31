@@ -53,6 +53,8 @@ function Clicar($x, $y) {
   [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point $x, $y
   Start-Sleep -Milliseconds 300
   [W.U]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+  # Uma pessoa não solta o botão na hora
+  Start-Sleep -Milliseconds 120
   [W.U]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
   Start-Sleep 1
 }

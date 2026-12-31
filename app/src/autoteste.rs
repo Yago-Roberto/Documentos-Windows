@@ -703,6 +703,14 @@ fn moldura(p: &mut Prova) -> Result<(), Erro> {
             return falha(format!("em {x} x {y} a janela tem {e}, e não {certo}"));
         }
     }
+    // Apertar num botão da janela e soltar fora dele desiste
+    p.mandar(Evento::Apertou { x: w - 70.0, y: 20.0, botao: 1, cliques: 0 });
+    p.mandar(Evento::Moveu { x: w / 2.0, y: h / 2.0 });
+    p.mandar(Evento::Soltou { x: w / 2.0, y: h / 2.0 });
+    p.descansar();
+    if p.eu.borrow().janela.maximize_active() {
+        return falha("a janela maximizou sem o clique terminar no botão");
+    }
     p.clicar(&Acao::Janela(Botao::Maximizar))?;
     p.esperar("maximizar", |a| a.janela.maximize_active())?;
     p.foto("maximizada")?;
