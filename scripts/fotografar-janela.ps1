@@ -12,6 +12,7 @@ Add-Type -Namespace W -Name U -MemberDefinition @"
 [DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, int[] r);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);
 [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n);
 [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, System.IntPtr e);
@@ -113,14 +114,22 @@ foreach ($tema in "claro", "escuro") {
   Fotografar "7 menu da janela"
   [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
   Start-Sleep 1
-  Clicar ($r[2] - 8 - 115) ($r[1] + 18)
-  if (-not [W.U]::IsIconic($p.MainWindowHandle)) { $erros += "$tema`: o botão não minimizou a janela" }
-  [W.U]::ShowWindow($p.MainWindowHandle, 9) | Out-Null
-  [W.U]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
-  Start-Sleep 1
+  # Várias vezes, para pegar uma falha que só acontece de vez em quando
+  foreach ($vez in 1..5) {
+    if ([W.U]::GetForegroundWindow() -ne $p.MainWindowHandle) { "$tema, vez $vez`: a janela não está na frente" }
+    if ($vez -eq 1) { Fotografar "8 antes de minimizar" }
+    Clicar ($r[2] - 8 - 115) ($r[1] + 18)
+    if (-not [W.U]::IsIconic($p.MainWindowHandle)) {
+      Fotografar "9 não minimizou $vez"
+      $erros += "$tema, vez $vez`: o botão não minimizou a janela"
+    }
+    [W.U]::ShowWindow($p.MainWindowHandle, 9) | Out-Null
+    [W.U]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+    Start-Sleep 1
+  }
   if ($tema -eq "claro") { [System.Windows.Forms.SendKeys]::SendWait("%{F4}") } else { Clicar ($r[2] - 8 - 23) ($r[1] + 18) }
   if (-not $p.WaitForExit(5000)) {
-    Fotografar "8 não fechou"
+    Fotografar "9 não fechou"
     $erros += "$tema`: a janela não fechou"
     Stop-Process -Id $p.Id
   }
