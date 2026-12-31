@@ -44,8 +44,10 @@ impl App {
         y += 108.0;
         self.tela.escrever(PDF.0, x, y + 10.0, FORTE, 14.0, t.texto, Lado::Esquerda);
         y += 28.0;
+        // Todos os cartões têm a altura do que precisa de mais linhas, para ficarem alinhados em qualquer largura
+        let todas: Vec<Qual> = PDF.1.iter().chain(OUTRAS.iter().flat_map(|g| g.1)).copied().collect();
+        let h = todas.into_iter().map(|q| self.cartao_da_ferramenta(q, r(0.0, 0.0, largura, 0.0), false)).fold(0.0, f32::max);
         for l in PDF.1.chunks(colunas) {
-            let h = l.iter().map(|q| self.cartao_da_ferramenta(*q, r(0.0, 0.0, largura, 0.0), false)).fold(0.0, f32::max);
             for (c, q) in l.iter().enumerate() {
                 self.cartao_da_ferramenta(*q, r(na(c), y, largura, h), true);
             }
@@ -59,7 +61,6 @@ impl App {
                 self.tela.escrever(titulo, na(c), y + 10.0, FORTE, 14.0, t.texto, Lado::Esquerda);
                 let mut cy = y + 28.0;
                 for q in *l {
-                    let h = self.cartao_da_ferramenta(*q, r(0.0, 0.0, largura, 0.0), false);
                     self.cartao_da_ferramenta(*q, r(na(c), cy, largura, h), true);
                     cy += h + 8.0;
                 }

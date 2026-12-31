@@ -908,6 +908,17 @@ fn ferramentas(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
     p.foto("conversor em janela pequena")?;
     p.clicar(&Acao::Ir(Lugar::Ferramentas))?;
     p.foto("ferramentas em janela pequena")?;
+    // Em qualquer largura, os cartões têm o mesmo tamanho e nenhum passa da janela
+    for largura in [700.0, 860.0, 980.0, 1100.0, 1240.0] {
+        p.redimensionar(largura, 520.0);
+        let a = p.eu.borrow();
+        let (w, h) = a.tamanho();
+        // O pé da janela corta os últimos, que ficam de fora da conta
+        let l: Vec<_> = a.vivas().iter().filter(|x| matches!(x.acao, Acao::Ferramenta(_)) && x.r.pe() < h - 1.0).map(|x| x.r).collect();
+        let igual = l.iter().all(|r| (r.h - l[0].h).abs() < 0.5 && (r.w - l[0].w).abs() < 0.5 && r.dir() <= w);
+        conferir(l.len() > 5 && igual, "os cartões das ferramentas ficaram de tamanhos diferentes")?;
+    }
+    p.redimensionar(740.0, 520.0);
     p.clicar(&Acao::Ir(Lugar::Configuracoes))?;
     p.foto("configurações em janela pequena")?;
     // Com muitas abas, a da frente continua à vista
