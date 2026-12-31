@@ -5,10 +5,10 @@
 use guardado::icones::Icone;
 use nucleo::comentarios::{Comentario, Especie, Forma};
 
-use crate::aba::{Aba, Ferramenta};
+use crate::aba::{Aba, Fase, Ferramenta};
 use crate::janela::{Acao, App, Grupo, Uso};
 use crate::pintura::{Estilo, cortado};
-use crate::tela::{FORTE, Lado, NORMAL, R, RAIO, r};
+use crate::tela::{Cor, FORTE, Lado, NORMAL, R, RAIO, r};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Comentar {
@@ -33,6 +33,8 @@ pub struct Item {
     pub valor: String,
     pub escolhido: bool,
     pub acao: Acao,
+    /// Do ícone; sem ela, é a de destaque.
+    pub cor: Option<Cor>,
 }
 
 fn icone(e: Especie) -> Icone {
@@ -122,7 +124,11 @@ impl App {
                 let Some((pagina, indice, q)) = a.anotacao.take() else { return };
                 self.digitar(Uso::Nota { pagina, x: q.x, y: q.pe(), indice: Some(indice) }, &texto);
             }
-            Comentar::Lista => a.lateral = !a.lateral,
+            Comentar::Lista => {
+                // A comparação ocupa o mesmo lugar
+                a.lateral = a.comparacao.take().is_some() || !a.lateral;
+                a.rolagem_lateral = 0.0;
+            }
         }
     }
 
@@ -130,6 +136,10 @@ impl App {
 
     /// Quanto da direita a lista do lado ocupa.
     pub fn largura_lateral(&self) -> f32 {
+        // Sem a lista, as cores na página não diriam o que são: ela fica em qualquer largura
+        if self.indice().is_some_and(|i| self.abas[i].fase == Fase::Pronta && self.abas[i].comparacao.is_some()) {
+            return LATERAL;
+        }
         let aberta = match self.grupo {
             Some(Grupo::Medir) => true,
             Some(Grupo::Comentar) => self.indice().is_some_and(|i| self.abas[i].lateral),
@@ -180,7 +190,7 @@ impl App {
             let so = curto && 7.0 * 34.0 + 26.0 + resto + da_lista > a.w;
             let s = if so { "" } else { lista.as_str() };
             dir -= if so { 32.0 } else { self.largura_botao(s, true) };
-            let e = if self.abas[i].lateral { Estilo::Ligado } else { Estilo::Simples };
+            let e = if self.abas[i].lateral && self.abas[i].comparacao.is_none() { Estilo::Ligado } else { Estilo::Simples };
             self.botao(dir, cy - 16.0, 32.0, s, Some(Icone::Comentarios), e, Acao::Comentar(Comentar::Lista), "Mostrar ou esconder a lista de comentários");
             dir -= 12.0;
         }
@@ -189,10 +199,16 @@ impl App {
 
     pub fn altura_lateral(&self, i: usize) -> f32 {
         let a = &self.abas[i];
+        if let Some(c) = &a.comparacao {
+            return Self::altura_da_comparacao(c.mudancas.len());
+        }
         52.0 + if self.grupo == Some(Grupo::Medir) { a.medidas.len() } else { a.comentarios.len() } as f32 * 56.0
     }
 
     pub fn pintar_lateral(&mut self, i: usize, m: R) {
+        if self.abas[i].comparacao.is_some() {
+            return self.pintar_comparacao(i, m);
+        }
         if self.grupo == Some(Grupo::Medir) {
             let l = self.itens_das_medidas(i);
             return self.pintar_lista_lateral(i, m, "Medidas", "Escolha Distância, Perímetro ou Área e clique nos pontos do desenho.", l);
@@ -209,31 +225,33 @@ impl App {
                 valor: String::new(),
                 escolhido: tocado == Some((c.pagina, c.indice)),
                 acao: Acao::Comentar(Comentar::Escolher(n)),
+                cor: None,
             }
         });
         let itens = itens.collect();
         self.pintar_lista_lateral(i, m, "Comentários", "O que for marcado, escrito ou desenhado neste documento aparece aqui.", itens);
     }
 
-    fn pintar_lista_lateral(&mut self, i: usize, m: R, titulo: &str, vazio: &str, l: Vec<Item>) {
+    pub fn pintar_lista_lateral(&mut self, i: usize, m: R, titulo: &str, vazio: &str, l: Vec<Item>) {
         let t = self.tela.tema;
         self.tela.cheio(r(m.x, m.y, 1.0, m.h), t.linha);
         self.tela.recortar(m);
-        let max = (self.altura_lateral(i) - m.h).max(0.0);
+        let comeco = if titulo.is_empty() { 4.0 } else { 48.0 };
+        let max = (comeco + 4.0 + l.len() as f32 * 56.0 - m.h).max(0.0);
         let topo = m.y - self.abas[i].rolagem_lateral.min(max);
         self.tela.escrever(titulo, m.x + 16.0, topo + 28.0, FORTE, 14.0, t.texto, Lado::Esquerda);
         if l.is_empty() {
             self.tela.paragrafo(vazio, m.x + 16.0, m.y + 48.0, m.w - 32.0, NORMAL, 14.0, t.apagado, true);
         }
         for (n, x) in l.into_iter().enumerate() {
-            let a = r(m.x + 8.0, topo + 48.0 + n as f32 * 56.0, m.w - 16.0, 52.0);
+            let a = r(m.x + 8.0, topo + comeco + n as f32 * 56.0, m.w - 16.0, 52.0);
             if !a.cruza(&m) {
                 continue;
             }
             if x.escolhido || self.passa(&a) {
                 self.tela.redondo(a, RAIO, t.alto);
             }
-            self.tela.icone(x.icone, a.x + 20.0, a.cy(), 20.0, t.primaria);
+            self.tela.icone(x.icone, a.x + 20.0, a.cy(), 20.0, x.cor.unwrap_or(t.primaria));
             self.tela.escrever(&x.valor, a.dir() - 10.0, a.cy(), FORTE, 14.0, t.texto, Lado::Direita);
             let cabe = a.w - 50.0 - if x.valor.is_empty() { 0.0 } else { self.tela.largura(&x.valor, FORTE, 14.0) + 14.0 };
             for (s, cy, tam, c) in [(x.nome, a.cy() - 9.0, 14.0, t.texto), (x.sub, a.cy() + 10.0, 12.0, t.apagado)] {

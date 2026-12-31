@@ -5,6 +5,7 @@
 pub mod arquivo;
 pub mod assinatura;
 pub mod comentarios;
+pub mod comparar;
 pub mod conv;
 pub mod conversor;
 pub mod editor;

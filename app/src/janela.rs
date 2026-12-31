@@ -35,6 +35,7 @@ use guardado::{self, Escolha, Pastas, Preferencias, Recente};
 use crate::comentar::{Comentar, contorno, regular};
 use crate::folhas::{Copiadas, Folha};
 use crate::aba::{Aba, Fase, Ferramenta, PONTO, Posta};
+use crate::comparacao::{Comparacao, Comparar};
 use crate::bancada::{self, Bancada, Copiado, Estado, Ficha, Mudar, Novidade, Qual, Tarefa};
 use crate::medir::Medir;
 use crate::motor::{Depois, Motor, Pedido, Querer, Resposta, Tocado};
@@ -127,6 +128,7 @@ pub enum Acao {
     Folha(Folha),
     Medir(Medir),
     Comentar(Comentar),
+    Comparar(Comparar),
     Usar(Ferramenta),
     PorCor(usize),
     Espessura(f32),
@@ -1308,6 +1310,7 @@ impl App {
                     self.agir(Acao::Usar(f));
                 }
             }
+            Qual::Comparar => self.agir_na_comparacao(Comparar::Escolher(0)),
             Qual::Comentar => self.grupo = Some(Grupo::Comentar),
             Qual::Medir => self.grupo = Some(Grupo::Medir),
             _ => self.avisar("Clique nos campos para preencher e salve no fim"),
@@ -1443,6 +1446,19 @@ impl App {
                 b.renomeou(r);
                 self.recentes_mudaram(&antes, &agora);
             }
+            Novidade::Comparou(l) => {
+                let [antiga, nova] = b.caminhos().try_into().unwrap_or_default();
+                if !na_frente {
+                    // A pessoa foi fazer outra coisa, e o aviso do fim diz quantas mudanças há
+                    return;
+                }
+                self.abrir(&nova);
+                if let Some(a) = self.aba() {
+                    a.comparacao = Some(Comparacao { antiga: nome(&antiga), mudancas: l, atual: None });
+                    (a.rolagem_lateral, a.depois) = (0.0, Some(q));
+                }
+                self.comecar_no_editor();
+            }
             Novidade::Dentro(de, l) => b.leu(&de, l),
             Novidade::Acabou => {
                 let resumo = b.resumo();
@@ -1453,6 +1469,8 @@ impl App {
                 }
                 match resumo {
                     _ if parou => self.avisar("Cancelado"),
+                    // As mudanças já estão na tela
+                    _ if q == Qual::Comparar && self.aba().is_some_and(|a| a.comparacao.is_some()) => {}
                     Some((m, _)) if !na_frente => self.avisar(format!("{}: {m}", q.titulo())),
                     _ => {}
                 }
@@ -1585,7 +1603,8 @@ impl App {
                     Depois::Nenhuma => a.escolhidas.clear(),
                     Depois::Estas(l) => (a.ancora, a.escolhidas) = (l.start, l.collect()),
                 }
-                // Os achados apontavam para as páginas de antes
+                // As mudanças e os achados apontavam para as páginas de antes
+                a.comparacao = None;
                 a.busca = crate::aba::Busca { vez: a.busca.vez + 1, ..Default::default() };
                 let vai = a.escolhidas.first().copied().filter(|_| foi);
                 if na_frente {
@@ -2535,6 +2554,7 @@ impl App {
             Acao::Folha(f) => self.agir_nas_folhas(f),
             Acao::Medir(m) => self.agir_no_medir(m),
             Acao::Comentar(c) => self.agir_no_comentar(c),
+            Acao::Comparar(c) => self.agir_na_comparacao(c),
             Acao::Usar(f) => {
                 self.grupo = Some(Grupo::da(f));
                 if self.aba().is_some_and(|a| a.busca.aberta) {

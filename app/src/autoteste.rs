@@ -21,6 +21,7 @@ use crate::bancada::{Estado, Ficha, Mudar, Qual};
 use crate::comentar::Comentar;
 use crate::folhas::Folha;
 use crate::medir::Medir;
+use crate::comparacao::Comparar;
 use crate::janela::{DESTINO, Acao, App, Evento, Grupo, Lugar, Uso, executar, volta};
 use crate::motor::Pedido;
 use crate::tela::R;
@@ -1352,6 +1353,63 @@ fn ferramentas(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
         conferir((certa - saiu).abs() < 0.02, &format!("a imagem copiada saiu com outra proporção: {certa} e {saiu}"))?;
         p.foto("imagem copiada")?;
     }
+
+    // Comparar duas versões, soltas fora de ordem
+    let (antiga, nova) = (em("Contrato v1.pdf"), em("Contrato v2.pdf"));
+    let contrato = |meses: &str, multa: &str, fim: &str| {
+        format!(
+            "<html><body><h1>Contrato de locação</h1><p>A locação vale por {meses}, contados da entrega das chaves.</p>\
+             <p>A multa por atraso é de {multa} por cento do valor do aluguel.</p>{fim}<p>O foro é o de Santos.</p></body></html>"
+        )
+    };
+    nucleo::pdf::html_para_pdf(&contrato("trinta meses", "dez", "<p>O reajuste é anual, pelo IGP-M.</p>"), &antiga, false)?;
+    std::thread::sleep(Duration::from_millis(30));
+    nucleo::pdf::html_para_pdf(&contrato("trinta e seis meses", "cinco", ""), &nova, false)?;
+    let mut e = Editor::abrir(&nova, "")?;
+    e.forma(0, nucleo::comentarios::Forma::Elipse, (300.0, 500.0), (420.0, 580.0), [0.1, 0.3, 0.8], 2.0)?;
+    e.salvar()?;
+    drop(e);
+    abrir_com(p, Qual::Comparar, &[nova.clone(), antiga.clone()])?;
+    p.foto("comparar versões")?;
+    p.clicar(&Acao::Comecar)?;
+    p.esperar("a comparação", |a| a.aba().is_some_and(|a| a.fase == Fase::Pronta && a.comparacao.as_ref().is_some_and(|c| c.atual == Some(0))))?;
+    p.da_aba(|a| {
+        let l: Vec<_> = a.comparacao.iter().flat_map(|c| &c.mudancas).map(|d| (d.antes.clone(), d.agora.clone())).collect();
+        println!("mudanças: {l:?}");
+    })?;
+    p.descansar();
+    p.foto("mudança escolhida")?;
+    p.clicar(&Acao::Comparar(Comparar::Proxima))?;
+    p.descansar();
+    p.foto("texto trocado")?;
+    p.clicar(&Acao::Comparar(Comparar::Escolher(2)))?;
+    p.descansar();
+    p.foto("texto removido")?;
+    let certas = p.da_aba(|a| {
+        a.nome() == "Contrato v2.pdf"
+            && a.comparacao.as_ref().is_some_and(|c| {
+                c.antiga == "Contrato v1.pdf"
+                    && c.atual == Some(2)
+                    && c.mudancas.iter().map(|d| (d.antes.as_str(), d.agora.as_str())).eq([
+                        ("", "e seis"),
+                        ("dez", "cinco"),
+                        ("O reajuste é anual, pelo IGP-M.", ""),
+                        ("", ""),
+                    ])
+            })
+    })?;
+    conferir(certas, "as mudanças não são as esperadas")?;
+    p.clicar(&Acao::Comparar(Comparar::Fechar))?;
+    conferir(p.da_aba(|a| a.comparacao.is_none())?, "a comparação não fechou")?;
+    let igual = em("Contrato v1 igual.pdf");
+    std::fs::copy(&antiga, &igual)?;
+    p.clicar(&Acao::Ir(Lugar::Ferramentas))?;
+    p.clicar(&Acao::Ferramenta(Qual::Comparar))?;
+    p.clicar(&Acao::Mudar(Mudar::Limpar))?;
+    p.soltar(&[antiga, igual], None)?;
+    p.clicar(&Acao::Comecar)?;
+    p.esperar("dizer que são iguais", |a| a.bancada().is_some_and(|b| b.resumo().is_some_and(|r| r.0.contains("iguais"))))?;
+    p.foto("versões iguais")?;
 
     // As que abrem o editor já no comando certo
     for (q, g, uso) in [

@@ -412,6 +412,7 @@ impl App {
             valor: x.valor(),
             escolhido: a.anotacao.as_ref().is_some_and(|q| (q.0, q.1) == (x.pagina, x.indice)),
             acao: Acao::Medir(Medir::Escolher(n)),
+            cor: None,
         };
         a.medidas.iter().zip(medidas::nomes(&a.medidas)).enumerate().map(item).collect()
     }

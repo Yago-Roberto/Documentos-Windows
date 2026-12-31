@@ -29,7 +29,7 @@ pub fn escala_da_folha(t: (f32, f32)) -> f32 {
 const GRUPOS: [(&str, &[Qual]); 6] = [
     ("Criar PDF", &[Qual::EmBranco, Qual::Copiado, Qual::Fotos]),
     ("Páginas", &[Qual::Juntar, Qual::Dividir, Qual::Organizar, Qual::Inserir, Qual::Numerar, Qual::Cortar]),
-    ("Revisar", &[Qual::Comentar, Qual::Medir, Qual::Ler]),
+    ("Revisar", &[Qual::Comentar, Qual::Medir, Qual::Comparar, Qual::Ler]),
     ("Assinar e preencher", &[Qual::Assinar, Qual::Formulario]),
     ("Proteger", &[Qual::Senha, Qual::Tarjar, Qual::Ocultos]),
     ("Arquivos", &[Qual::Comprimir, Qual::Renomear]),
@@ -159,7 +159,7 @@ impl App {
         let botoes = if ordena { 100.0 } else { 40.0 };
         // Sem lugar, a coluna do tamanho some
         let com_tamanho = l.w > 460.0 && b.qual != Qual::Renomear;
-        let virar = !b.num_so();
+        let virar = !b.num_so() || b.qual == Qual::Comparar;
         let (k1, k2) = match (com_tamanho, virar) {
             (true, true) => (0.43, 0.58),
             (true, false) => (0.72, 1.0),
@@ -169,7 +169,11 @@ impl App {
         let livre = l.w - botoes;
         let coluna = |k: f32| l.x + livre * k + 12.0;
         if n > 0 {
-            let virar = virar.then_some((k2, if b.qual == Qual::Renomear { "Nome novo" } else { "Vai virar" }));
+            let virar = virar.then_some((k2, match b.qual {
+                Qual::Renomear => "Nome novo",
+                Qual::Comparar => "Versão",
+                _ => "Vai virar",
+            }));
             for (k, s) in [Some((0.0, "Arquivo")), com_tamanho.then_some((k1, "Tamanho")), virar].into_iter().flatten() {
                 self.tela.escrever(s, coluna(k), y + 16.0, NORMAL, 12.0, t.apagado, Lado::Esquerda);
             }
@@ -253,7 +257,9 @@ impl App {
         if parado {
             let texto = if n > 0 { "Solte mais arquivos aqui ou clique para escolher" } else { "Solte os arquivos aqui ou clique para escolher" };
             let texto = if l.w < 420.0 { "Solte aqui ou clique para escolher" } else { texto };
-            y = self.pintar_soltar(l, y, if n > 0 { 120.0 } else { 200.0 }, texto) + 16.0;
+            if b.qual != Qual::Comparar || n < 2 {
+                y = self.pintar_soltar(l, y, if n > 0 { 120.0 } else { 200.0 }, texto) + 16.0;
+            }
             let mut x = l.x;
             if b.qual == Qual::Renomear {
                 x += self.botao(x, y, 32.0, "Escolher uma pasta inteira", Some(Icone::Pasta), Estilo::Comum, Acao::PastaInteira, "") + 8.0;

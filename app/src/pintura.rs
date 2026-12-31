@@ -65,7 +65,7 @@ fn icone_do_item(a: &Acao) -> Option<Icone> {
 }
 
 /// O retângulo em volta de quatro cantos.
-fn em_volta(f: &[f32; 8]) -> R {
+pub fn em_volta(f: &[f32; 8]) -> R {
     let (x0, x1) = (f[0].min(f[2]).min(f[4]).min(f[6]), f[0].max(f[2]).max(f[4]).max(f[6]));
     let (y0, y1) = (f[1].min(f[3]).min(f[5]).min(f[7]), f[1].max(f[3]).max(f[5]).max(f[7]));
     r(x0, y0, x1 - x0, y1 - y0)
@@ -964,6 +964,7 @@ impl App {
                     }
                 }
             }
+            a.pintar_mudancas(&self.tela, *p, q);
             if a.busca.aberta {
                 for (n, x) in a.busca.acertos.iter().enumerate().filter(|(_, x)| x.pagina == *p) {
                     for f in &x.faixas {
@@ -1156,6 +1157,7 @@ impl App {
             return;
         }
         self.pintar_anotacao(i);
+        self.pintar_antes(i);
     }
 
     // ---------- Por cima ----------

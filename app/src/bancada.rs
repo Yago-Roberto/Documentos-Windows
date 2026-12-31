@@ -15,6 +15,7 @@ use nucleo::conversor::{Etapa, Opcoes, converter, pdf_com_texto};
 use nucleo::ferramentas::{
     EM_BRANCO, comprimir, em_branco, extrair, imagens_para_pdf, juntar, ler_intervalos, organizar, por_senha, problema_da_senha, separar, tirar_senha,
 };
+use nucleo::comparar::{Diferenca, comparar};
 use nucleo::limpeza::{Limpar, limpar};
 use nucleo::reconhecer::Motores;
 use nucleo::renomear::{CAMPOS, Letras, ParaRenomear, Proposta, Regras, Renomeados, Separar, aplicar, data_no_nome, desfazer, erro_regex, ocupados, propor};
@@ -47,6 +48,7 @@ pub enum Qual {
     Cortar,
     Comentar,
     Medir,
+    Comparar,
     /// Limpar dados ocultos.
     Ocultos,
 }
@@ -76,6 +78,7 @@ impl Qual {
             Qual::Cortar => "Cortar margens",
             Qual::Comentar => "Comentar",
             Qual::Medir => "Medir",
+            Qual::Comparar => "Comparar versões",
             Qual::Ocultos => "Limpar dados ocultos",
         }
     }
@@ -110,6 +113,7 @@ impl Qual {
             Qual::Numerar => "Posição, formato e número inicial",
             Qual::Cortar => "Em uma página ou no documento todo",
             Qual::Comentar => "Notas, sublinhado, riscado e formas",
+            Qual::Comparar => "O que mudou entre dois PDFs",
             Qual::Medir => "Distância, perímetro e área, com escala",
             Qual::Ocultos => "Autor, datas, comentários e anexos",
         }
@@ -136,6 +140,7 @@ impl Qual {
             Qual::Cortar => Icone::Cortar,
             Qual::Comentar => Icone::Comentar,
             Qual::Medir => Icone::Medir,
+            Qual::Comparar => Icone::Comparar,
             Qual::Ocultos => Icone::Vassoura,
         }
     }
@@ -382,7 +387,7 @@ impl Bancada {
     /// Os arquivos da lista viram um só, e a ordem deles importa.
     pub fn num_so(&self) -> bool {
         match self.qual {
-            Qual::Juntar | Qual::Fotos => true,
+            Qual::Juntar | Qual::Fotos | Qual::Comparar => true,
             Qual::Converter => self.junto && self.alvo == Some("pdf") && self.itens.len() > 1,
             _ => false,
         }
@@ -390,8 +395,8 @@ impl Bancada {
 
     /// Põe arquivos na lista. Devolve o que dizer à pessoa, se algum não serviu.
     pub fn acrescentar(&mut self, novos: Vec<PathBuf>) -> Option<String> {
-        let (mut fora, mut entrou) = (0, false);
-        let mut outra_pasta = false;
+        let (mut fora, mut entrou, mut demais) = (0, false, false);
+        let (mut outra_pasta, vazia) = (false, self.itens.is_empty());
         for p in novos {
             if !p.is_file() || !self.qual.aceita(&p) {
                 fora += 1;
@@ -412,12 +417,23 @@ impl Bancada {
                 outra_pasta = true;
                 continue;
             }
+            if self.qual == Qual::Comparar && self.itens.len() == 2 {
+                demais = true;
+                break;
+            }
             let tamanho = std::fs::metadata(&p).map_or(0, |m| m.len());
             self.itens.push(Item { caminho: p, tamanho, estado: Estado::Espera });
             entrou = true;
         }
         if entrou {
             self.lista_mudou();
+        }
+        if self.qual == Qual::Comparar && vazia {
+            // Soltos juntos, os dois vêm em qualquer ordem: o que foi salvo antes é a versão antiga
+            self.itens.sort_by_key(|i| std::fs::metadata(&i.caminho).and_then(|m| m.modified()).ok());
+        }
+        if demais {
+            return Some("A comparação é entre dois arquivos. Tire um da lista para trocar.".into());
         }
         if outra_pasta {
             return Some("Renomeie os arquivos de uma pasta de cada vez.".into());
@@ -667,6 +683,7 @@ impl Bancada {
         let n = nome(&self.itens[i].caminho);
         let base = sem_extensao(&n);
         Ok(match self.qual {
+            Qual::Comparar => if i == 0 { "Antiga" } else { "Nova" }.into(),
             _ if self.num_so() => return Ok(String::new()),
             Qual::Converter => self.alvo.map(|a| format!("{base}.{a}")).unwrap_or_default(),
             Qual::Comprimir => format!("{base} - menor.pdf"),
@@ -768,6 +785,7 @@ impl Bancada {
                 0 => "Renomear".into(),
                 k => format!("Renomear {}", plural(k, "arquivo", "arquivos")),
             },
+            Qual::Comparar => "Comparar".into(),
             Qual::Ocultos => if n > 1 { format!("Limpar {n} arquivos") } else { "Criar cópia limpa".into() },
             Qual::EmBranco => "Criar PDF".into(),
             _ => String::new(),
@@ -783,6 +801,7 @@ impl Bancada {
             && match self.qual {
                 Qual::Converter => self.alvo.is_some(),
                 Qual::Juntar => n > 1,
+                Qual::Comparar => n == 2,
                 Qual::Dividir => self.total() > 0 && (self.cada_pagina || self.pedidas().is_some()),
                 Qual::Organizar => !self.ordem.is_empty() && self.ordem.iter().enumerate().any(|(i, p)| *p != (i, 0)) || self.ordem.len() < self.total(),
                 Qual::Senha if self.tirar => !self.senha.is_empty(),
@@ -845,6 +864,10 @@ impl Bancada {
                     r.push(vec![Bloco::Chave { titulo: "Reconhecer texto", sub: "Em fotos e páginas digitalizadas", ligada: self.op.ocr, acao: m(Mudar::Ocr) }]);
                 }
             }
+            Qual::Comparar => r.push(vec![
+                texto("A versão nova abre com cada mudança marcada: textos, desenhos, imagens e tamanho das páginas. Nenhum arquivo é alterado."),
+                texto("Se as versões estiverem trocadas, use as setas da lista."),
+            ]),
             Qual::Juntar => r.push(vec![texto("Os arquivos entram na ordem da lista. O que não é PDF é convertido antes.")]),
             Qual::Dividir => {
                 let mut c = vec![escolhas(vec![
@@ -969,7 +992,7 @@ impl Bancada {
             }
             _ => {}
         }
-        if !matches!(self.qual, Qual::Renomear | Qual::EmBranco) {
+        if !matches!(self.qual, Qual::Renomear | Qual::EmBranco | Qual::Comparar) {
             let onde = self.destino.as_ref().map_or("Mesma pasta de cada original".to_string(), |p| p.display().to_string());
             r.push(vec![Bloco::Linha { titulo: "Salvar em", sub: onde, botao: "Trocar", acao: Acao::TrocarDestino }]);
         }
@@ -1031,6 +1054,7 @@ pub enum Novidade {
     Item(usize, Feito),
     /// O resultado do conjunto, quando ele é um arquivo só.
     Conjunto(Feito),
+    Comparou(Vec<Diferenca>),
     Renomeou(Renomeados),
     Dentro(Vec<PathBuf>, Vec<ParaRenomear>),
     Acabou,
@@ -1159,6 +1183,20 @@ impl Trabalho {
             avisar(Novidade::Renomeou(aplicar(&self.arquivos, &self.propostas, &o, &mut |f, t| {
                 avisar(Novidade::Passo { texto: "Renomeando".into(), feito: f, total: t });
             })));
+        } else if let (Qual::Comparar, [antiga, nova]) = (self.qual, self.arquivos.as_slice()) {
+            let mut l = Vec::new();
+            let r = protegido(|| {
+                let (a, b) = (nucleo::pdf::abrir(antiga)?, nucleo::pdf::abrir(nova)?);
+                l = comparar(&a, &b, &mut |feito, total| {
+                    avisar(Novidade::Passo { texto: "Comparando".into(), feito, total });
+                    segue()
+                })?;
+                Ok((Vec::new(), if l.is_empty() { "As duas versões são iguais".into() } else { plural(l.len(), "mudança", "mudanças") }))
+            });
+            avisar(Novidade::Conjunto(r));
+            if !l.is_empty() {
+                avisar(Novidade::Comparou(l));
+            }
         } else if self.num_so {
             let r = protegido(|| {
                 self.juntos(motores, &mut |t, feito, total| {

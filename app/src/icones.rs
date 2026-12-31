@@ -111,6 +111,9 @@ icones! {
     (Comentar, "comment_20_regular.svg", "comment_16_regular.svg"),
     (Medir, "ruler_20_regular.svg", "ruler_16_regular.svg"),
     (Vassoura, "broom_20_regular.svg", "broom_16_regular.svg"),
+    (Comparar, "item_compare_20_regular.svg", "item_compare_16_regular.svg"),
+    (Acrescentar, "add_20_regular.svg", "add_16_regular.svg"),
+    (Trocar, "arrow_swap_20_regular.svg", "arrow_swap_16_regular.svg"),
     (Licenca, "document_ribbon_20_regular.svg", "document_ribbon_16_regular.svg"),
 }
 

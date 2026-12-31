@@ -14,6 +14,7 @@ use nucleo::comentarios::{Comentario, Forma};
 use nucleo::medidas::{Medida, Tipo};
 use nucleo::pdf::{Acerto, ItemSumario};
 
+use crate::comparacao::Comparacao;
 use crate::bancada::Qual;
 use crate::medir::Medindo;
 use crate::motor::{Conteudo, Motor, Pedido, Querer, Situacao};
@@ -112,6 +113,7 @@ pub struct Aba {
     pub lateral: bool,
     pub rolagem_lateral: f32,
     pub medindo: Medindo,
+    pub comparacao: Option<Comparacao>,
     /// Quantas vezes o real é maior que o papel. Sem escolher, as medidas são as do papel.
     pub escala: Option<f32>,
     /// Os traços do desenho de cada página, ou nada se eles ainda não chegaram.
@@ -160,6 +162,7 @@ impl Aba {
             lateral: false,
             rolagem_lateral: 0.0,
             medindo: Medindo::default(),
+            comparacao: None,
             escala: None,
             linhas: HashMap::new(),
             posta: None,

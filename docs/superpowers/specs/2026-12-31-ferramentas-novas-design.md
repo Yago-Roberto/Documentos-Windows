@@ -8,7 +8,7 @@ Aprovado pelo desenho "Ferramentas novas". O programa tinha poucas ferramentas p
 2. **Medir**: distância, perímetro e área, com escala, prender nas linhas, lista e CSV (feito).
 3. **Comentar** completo: sublinhar, riscar, nota, formas e a lista de comentários (feito).
 4. **Criar PDF**, **Limpar dados ocultos** e a tela Ferramentas nova (feito).
-5. **Comparar versões**: o que mudou entre dois PDFs.
+5. **Comparar versões**: o que mudou entre dois PDFs (feito).
 6. **Marca-d'água, cabeçalho e rodapé**.
 
 ## Barra
@@ -50,6 +50,14 @@ Aprovado pelo desenho "Ferramentas novas". O programa tinha poucas ferramentas p
 - Em branco: A4, A3, A5, Carta ou Ofício, em pé ou deitada, de 1 a 500 páginas. Pergunta onde salvar e abre numa aba.
 - Da área de transferência: a imagem vira uma página do formato dela, e o texto é diagramado como um .txt no conversor.
 - Limpar dados ocultos: faz uma cópia sem os dados do arquivo, os comentários, os anexos e os scripts, cada parte com a sua chave, e diz o que saiu. O texto escrito na página, a assinatura e o formulário ficam. Não procura texto invisível nem camadas escondidas.
+
+## Comparar versões
+
+- Dois PDFs: soltos juntos, o que foi salvo antes é a versão antiga. As setas da lista trocam os dois.
+- A versão nova abre com cada mudança marcada e numa lista ao lado: acrescentado, removido, trocado, desenho ou imagem e tamanho da página. A mudança escolhida mostra o que havia antes.
+- O texto é comparado palavra por palavra no documento todo, então uma página que correu não conta como mudança. Cabeçalho e rodapé contam uma vez só.
+- Os desenhos são comparados como imagem. Onde o texto correu, eles são procurados no lugar para onde as palavras em volta foram.
+- Uma página escaneada é comparada só como imagem. Nenhum arquivo é alterado. Mudar as páginas do documento fecha a comparação.
 
 ## Abas
 
