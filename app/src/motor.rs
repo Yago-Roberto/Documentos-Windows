@@ -2,11 +2,13 @@
 // Copyright (C) 2026 Yago Roberto Reis Costa
 //! A thread de cada documento. A janela manda pedidos e recebe respostas, e nunca espera o MuPDF.
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 
 use nucleo::editor::{Campo, Cor, Editor};
+use nucleo::folhas::Numeracao;
 use nucleo::leitor::{Aberto, Destino, abrir, links, lista, recorte};
 use nucleo::mupdf::{DisplayList, Rect};
 use nucleo::pdf::{Acerto, ItemSumario, letras, sumario, tamanhos};
@@ -42,8 +44,34 @@ pub enum Pedido {
     Salvar { por_cima: bool },
     SalvarComo(PathBuf),
     Tarjar { areas: Vec<(usize, [f32; 4])>, destino: PathBuf },
+    Folhas(Mudanca),
+    CopiarFolhas { paginas: Vec<usize>, cortar: bool },
+    Extrair { paginas: Vec<usize>, destino: PathBuf },
     /// Desenha uma página para a impressora. [lado] é o tamanho maior, em pontos da imagem.
     Imprimir { pagina: usize, lado: f32, volta: Sender<Result<Imagem, Erro>> },
+}
+
+/// Uma mudança nas páginas do documento.
+pub enum Mudanca {
+    Girar(Vec<usize>, i32),
+    Excluir(Vec<usize>),
+    /// As páginas nesta ordem, e as que ficam escolhidas depois.
+    Ordenar { ordem: Vec<usize>, escolher: Option<Range<usize>> },
+    Duplicar(Vec<usize>),
+    EmBranco(usize),
+    Inserir { arquivo: PathBuf, onde: usize },
+    Substituir { paginas: Vec<usize>, arquivo: PathBuf },
+    Colar { folhas: Arc<Vec<u8>>, onde: usize },
+    Numerar(Vec<usize>, Numeracao),
+    Cortar(Vec<usize>, [f32; 4]),
+}
+
+/// Que páginas ficam escolhidas depois de uma mudança nelas.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Depois {
+    AsMesmas,
+    Nenhuma,
+    Estas(Range<usize>),
 }
 
 /// O que há sob o ponto tocado.
@@ -78,6 +106,10 @@ pub enum Resposta {
     Conteudo(Conteudo),
     Achados { vez: u64, acertos: Vec<Acerto>, fim: bool },
     Mudou(Situacao),
+    /// O número, a ordem ou o tamanho das páginas mudou.
+    Folhas { tamanhos: Vec<(f32, f32)>, sumario: Vec<ItemSumario>, depois: Depois, situacao: Situacao },
+    Copiou { folhas: Vec<u8>, paginas: Vec<usize>, cortar: bool },
+    Extraiu(Result<PathBuf, Erro>),
     Tocado { pagina: usize, x: f32, y: f32, o_que: Tocado },
     Salvou(PathBuf),
     /// Outro programa mexeu no arquivo.
@@ -262,20 +294,52 @@ impl<'a> Oficina<'a> {
         let Aberto::Pdf(e) = &mut self.doc else { return };
         let r = f(e);
         self.versao += 1;
-        self.contar();
+        self.contar(Depois::Nenhuma);
         if let Err(e) = r {
             (self.avisar)(Resposta::Falhou(e));
         }
     }
 
-    fn contar(&self) {
-        if let Aberto::Pdf(e) = &self.doc {
-            (self.avisar)(Resposta::Mudou(Situacao {
-                versao: self.versao,
-                alterado: e.alterado(),
-                pode_desfazer: e.pode_desfazer(),
-                pode_refazer: e.pode_refazer(),
-            }));
+    fn mudar_folhas(&mut self, m: Mudanca) {
+        let Aberto::Pdf(e) = &mut self.doc else { return };
+        let depois_de = |l: &[usize]| l.iter().max().map_or(0, |p| p + 1);
+        let r = match m {
+            Mudanca::Girar(l, g) => e.girar(&l, g).map(|_| Depois::AsMesmas),
+            Mudanca::Excluir(l) => e.excluir(&l).map(|_| Depois::Nenhuma),
+            Mudanca::Ordenar { ordem, escolher } => e.ordenar(&ordem).map(|_| escolher.map_or(Depois::AsMesmas, Depois::Estas)),
+            Mudanca::Duplicar(l) => {
+                let onde = depois_de(&l);
+                e.copiar_folhas(&l).and_then(|c| e.colar_folhas(&c, onde)).map(|n| Depois::Estas(onde..onde + n))
+            }
+            Mudanca::EmBranco(onde) => e.inserir_em_branco(onde).map(|_| Depois::Estas(onde..onde + 1)),
+            Mudanca::Inserir { arquivo, onde } => e.inserir_arquivo(&arquivo, onde).map(|n| Depois::Estas(onde..onde + n)),
+            Mudanca::Substituir { paginas, arquivo } => e.substituir_folhas(&paginas, &arquivo).map(|(de, n)| Depois::Estas(de..de + n)),
+            Mudanca::Colar { folhas, onde } => e.colar_folhas(&folhas, onde).map(|n| Depois::Estas(onde..onde + n)),
+            Mudanca::Numerar(l, como) => e.numerar(&l, &como).map(|_| Depois::AsMesmas),
+            Mudanca::Cortar(l, faixas) => e.cortar(&l, faixas).map(|_| Depois::AsMesmas),
+        };
+        self.versao += 1;
+        match r {
+            Ok(d) => self.contar(d),
+            Err(e) => {
+                self.contar(Depois::AsMesmas);
+                (self.avisar)(Resposta::Falhou(e));
+            }
+        }
+    }
+
+    fn contar(&mut self, depois: Depois) {
+        let Aberto::Pdf(e) = &mut self.doc else { return };
+        let situacao =
+            Situacao { versao: self.versao, alterado: e.alterado(), pode_desfazer: e.pode_desfazer(), pode_refazer: e.pode_refazer() };
+        if e.folhas_mudaram()
+            && let Ok(t) = tamanhos(e)
+        {
+            // Uma busca em andamento contaria as páginas de antes
+            (self.paginas, self.busca) = (t.len(), None);
+            (self.avisar)(Resposta::Folhas { tamanhos: t, sumario: sumario(e), depois, situacao });
+        } else {
+            (self.avisar)(Resposta::Mudou(situacao));
         }
     }
 
@@ -284,7 +348,7 @@ impl<'a> Oficina<'a> {
         if let Some(c) = e.tocar_campo(pagina, x, y)? {
             if c == Campo::Alternado {
                 self.versao += 1;
-                self.contar();
+                self.contar(Depois::Nenhuma);
             }
             return Ok(Tocado::Campo(c));
         }
@@ -298,7 +362,7 @@ impl<'a> Oficina<'a> {
             Ok(()) => Resposta::Salvou(e.caminho.clone()),
             Err(x) => Resposta::NaoSalvou(x),
         };
-        self.contar();
+        self.contar(Depois::AsMesmas);
         (self.avisar)(r);
     }
 
@@ -335,6 +399,20 @@ impl<'a> Oficina<'a> {
                 if let Aberto::Pdf(e) = &self.doc {
                     let areas: Vec<_> = areas.into_iter().map(|(p, a)| (p, retangulo(a))).collect();
                     (self.avisar)(Resposta::Tarjou(e.tarjado(&areas, &destino)));
+                }
+            }
+            Pedido::Folhas(m) => self.mudar_folhas(m),
+            Pedido::CopiarFolhas { paginas, cortar } => {
+                if let Aberto::Pdf(e) = &self.doc {
+                    (self.avisar)(match e.copiar_folhas(&paginas) {
+                        Ok(folhas) => Resposta::Copiou { folhas, paginas, cortar },
+                        Err(e) => Resposta::Falhou(e),
+                    });
+                }
+            }
+            Pedido::Extrair { paginas, destino } => {
+                if let Aberto::Pdf(e) = &self.doc {
+                    (self.avisar)(Resposta::Extraiu(e.extrair_folhas(&paginas, &destino)));
                 }
             }
             Pedido::Imprimir { pagina, lado, volta } => {

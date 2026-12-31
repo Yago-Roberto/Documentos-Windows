@@ -9,6 +9,7 @@ pub mod conversor;
 pub mod editor;
 pub mod extrair;
 pub mod ferramentas;
+pub mod folhas;
 pub mod foto;
 pub mod gravar;
 pub mod imagem;

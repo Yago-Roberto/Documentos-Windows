@@ -16,7 +16,9 @@ use nucleo::{Erro, ocr::Ocr};
 
 use crate::aba::{Aba, Fase, Ferramenta};
 use crate::bancada::{Estado, Ficha, Mudar, Qual};
-use crate::janela::{Acao, App, Evento, Lugar, Uso, executar, volta};
+use crate::folhas::Folha;
+use crate::janela::{Acao, App, Evento, Grupo, Lugar, Uso, executar, volta};
+use crate::motor::Pedido;
 use crate::tela::R;
 use crate::win::Botao;
 use guardado::{Escolha, Pastas, entregar, ler_preferencias, ler_recentes};
@@ -344,13 +346,13 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
         return falha(format!("a página não apareceu: só {escuros} pontos escuros em {w} x {h}"));
     }
     p.esperar("as miniaturas", |a| a.aba().is_some_and(|a| a.minis.len() == 4))?;
-    p.clicar(&Acao::Pagina(2))?;
+    p.clicar(&Acao::Folha(Folha::Escolher(2)))?;
     let atual = |a: &mut App| {
         let (v, d) = (a.vista(), a.pref.duas);
         a.aba().map(|a| a.atual(&v, d))
     };
     p.esperar("ir para a página 3", |a| atual(a) == Some(2))?;
-    p.clicar(&Acao::Pagina(0))?;
+    p.clicar(&Acao::Folha(Folha::Escolher(0)))?;
 
     // Seleção de texto: arrastando e com dois cliques
     let q = p.achar("Construtora Exemplo")?;
@@ -393,14 +395,14 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     p.mandar(Evento::Roda { x: 600.0, y: 400.0, dx: 0.0, dy: 2.0 });
     p.descansar();
     let antes = p.pagina()?.y;
-    p.clicar(&Acao::Usar(Ferramenta::Marcar))?;
+    p.clicar(&Acao::Grupo(Grupo::Comentar))?;
     p.descansar();
     let com = p.pagina()?.y;
-    p.clicar(&Acao::Usar(Ferramenta::Marcar))?;
+    p.clicar(&Acao::Grupo(Grupo::Comentar))?;
     p.descansar();
     let depois = p.pagina()?.y;
     if (antes - com).abs() > 0.6 || (antes - depois).abs() > 0.6 {
-        return falha(format!("a página andou ao abrir a ferramenta: {antes}, {com} e {depois}"));
+        return falha(format!("a página andou ao esconder os comandos: {antes}, {com} e {depois}"));
     }
     executar(&p.eu, Acao::Pagina(0));
     p.clicar(&Acao::Usar(Ferramenta::Marcar))?;
@@ -421,6 +423,7 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     let v = p.versao();
     p.mandar(Evento::Terminou(true));
     p.mudou("escrever", v)?;
+    p.clicar(&Acao::Grupo(Grupo::Assinar))?;
     p.clicar(&Acao::Assinar)?;
     p.descansar();
     let papel = p.eu.borrow().areas.iter().find(|a| a.dica == "papel").map(|a| a.r).ok_or(Erro::Falhou("o papel da assinatura não abriu".into()))?;
@@ -468,6 +471,7 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
 
     // Tarja, com o tema escuro
     p.eu.borrow_mut().escuro = Some(true);
+    p.clicar(&Acao::Grupo(Grupo::Proteger))?;
     p.clicar(&Acao::Usar(Ferramenta::Tarjar))?;
     let q = p.achar("Construtora Exemplo Ltda.")?;
     p.arrastar((q.x - 1.0, q.y - 1.0), (q.dir() + 1.0, q.pe() + 1.0));
@@ -604,6 +608,7 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     p.abrir(&docs.join("Quebrado.pdf"));
     p.esperar("o erro do arquivo quebrado", |a| a.aba().is_some_and(|a| matches!(a.fase, Fase::Erro(_))))?;
 
+    folhas(&mut p, docs)?;
     ferramentas(&mut p, docs)?;
 
     // Recentes, janela única e fim
@@ -640,6 +645,159 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     if !p.eu.borrow().acabou || ler_recentes(&pastas).len() < 6 {
         return falha("o programa não terminou direito");
     }
+    Ok(())
+}
+
+/// Os números das páginas do documento da frente, lidos do título "Boletim de sondagem SP-0…". Zero não tem título.
+fn numeros(p: &Path) -> Result<Vec<u32>, Erro> {
+    let d = abrir(p)?;
+    (0..d.page_count()?)
+        .map(|i| {
+            let t = nucleo::pdf::letras(&d, i)?.texto(0..usize::MAX);
+            Ok(t.split_once("SP-0").and_then(|x| x.1.chars().next()?.to_digit(10)).unwrap_or(0))
+        })
+        .collect()
+}
+
+/// O grupo Páginas: escolher, copiar, mover, inserir, numerar e cortar, e tudo de volta com Ctrl+Z.
+fn folhas(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
+    let f = docs.join("Folhas.pdf");
+    // O original já foi salvo com anotações: este nasce de novo
+    let corpo: String = (1..=4).map(|k| format!("<div{}><h2>Boletim de sondagem SP-0{k}</h2><p>Texto</p></div>", if k < 4 { " style='page-break-after:always'" } else { "" })).collect();
+    html_para_pdf(&format!("<html><body>{corpo}</body></html>"), &f, false)?;
+    p.abrir(&f);
+    p.pronta()?;
+    p.clicar(&Acao::Grupo(Grupo::Paginas))?;
+    let sair = docs.join("Folhas prontas.pdf");
+    // Salva numa cópia e lê a ordem das páginas nela
+    let ordem = |p: &Prova| -> Result<Vec<u32>, Erro> {
+        let _ = std::fs::remove_file(&sair);
+        p.descansar();
+        p.da_aba(|a| a.pedir(Pedido::Extrair { paginas: (0..a.tamanhos.len()).collect(), destino: sair.clone() }))?;
+        p.esperar("a cópia das páginas", |a| sair.exists() && a.aviso.as_ref().is_some_and(|a| a.0.starts_with("Criado")))?;
+        p.eu.borrow_mut().aviso = None;
+        numeros(&sair)
+    };
+    let confere = |p: &Prova, o_que: &str, certa: &[u32]| -> Result<(), Erro> {
+        let l = ordem(p)?;
+        if l == certa { Ok(()) } else { falha(format!("{o_que}: a ordem ficou {l:?}, e não {certa:?}")) }
+    };
+    let fazer = |p: &Prova, x: Folha| -> Result<(), Erro> {
+        let v = p.versao();
+        p.clicar(&Acao::Folha(x))?;
+        p.esperar(&format!("{x:?}"), |a| a.aba().is_some_and(|a| a.situacao.versao > v))
+    };
+
+    p.clicar(&Acao::Folha(Folha::Escolher(1)))?;
+    executar(&p.eu, Acao::Folha(Folha::Somar(2)));
+    p.foto("páginas escolhidas")?;
+    // O botão direito numa escolhida mantém a escolha
+    p.descansar();
+    let onde = p.eu.borrow().areas.iter().find(|a| a.acao == Acao::Folha(Folha::Escolher(2))).map(|a| (a.r.cx(), a.r.y + 30.0));
+    let (x, y) = onde.ok_or(Erro::Falhou("a miniatura da página 3 não está na tela".into()))?;
+    p.mandar(Evento::Apertou { x, y, botao: 3, cliques: 0 });
+    p.foto("menu das páginas")?;
+    p.clicar(&Acao::Folha(Folha::Recortar))?;
+    p.esperar("recortar", |a| a.copiadas.is_some())?;
+    p.foto("páginas recortadas")?;
+    confere(p, "recortar sem colar", &[1, 2, 3, 4])?;
+    executar(&p.eu, Acao::Folha(Folha::Escolher(3)));
+    let v = p.versao();
+    p.teclar('v', true, false);
+    p.esperar("colar as recortadas", |a| a.aba().is_some_and(|a| a.situacao.versao > v))?;
+    confere(p, "mover", &[1, 4, 2, 3])?;
+    if p.da_aba(|a| a.escolhidas.iter().copied().collect::<Vec<_>>())? != [2, 3] {
+        return falha("as páginas coladas não ficaram escolhidas");
+    }
+    fazer(p, Folha::Duplicar)?;
+    confere(p, "duplicar", &[1, 4, 2, 3, 2, 3])?;
+    let v = p.versao();
+    p.mandar(Evento::Tecla { tecla: Key::Delete, ctrl: false, shift: false });
+    p.esperar("excluir pelo teclado", |a| a.aba().is_some_and(|a| a.situacao.versao > v))?;
+    confere(p, "excluir", &[1, 4, 2, 3])?;
+    executar(&p.eu, Acao::Folha(Folha::Escolher(0)));
+    fazer(p, Folha::EmBranco)?;
+    fazer(p, Folha::Girar(90))?;
+    if p.da_aba(|a| a.tamanhos[1].0 > a.tamanhos[1].1)? {
+        p.foto("página em branco girada")?;
+    } else {
+        return falha("a página em branco não girou");
+    }
+    fazer(p, Folha::Inverter)?;
+    confere(p, "inverter", &[3, 2, 4, 0, 1])?;
+    let v = p.versao();
+    p.eu.borrow_mut().inserir_arquivo(docs.join("Formulário.pdf"));
+    p.esperar("inserir de outro arquivo", |a| a.aba().is_some_and(|a| a.situacao.versao > v && a.tamanhos.len() == 6))?;
+    for _ in 0..7 {
+        let v = p.versao();
+        p.clicar(&Acao::Desfazer)?;
+        p.esperar("desfazer", |a| a.aba().is_some_and(|a| a.situacao.versao > v))?;
+    }
+    confere(p, "desfazer tudo", &[1, 2, 3, 4])?;
+    if p.da_aba(|a| a.situacao.alterado)? {
+        return falha("desfazer tudo não voltou ao que estava salvo");
+    }
+
+    // Numerar e cortar mostram na página como ela vai ficar
+    p.clicar(&Acao::Usar(Ferramenta::Numerar))?;
+    p.clicar(&Acao::Folha(Folha::EscolherCanto))?;
+    p.foto("numerar")?;
+    p.clicar(&Acao::Folha(Folha::PorCanto(nucleo::folhas::Canto { em_cima: true, lado: 2 })))?;
+    p.clicar(&Acao::Folha(Folha::Comeco(1)))?;
+    p.foto("numerar em cima")?;
+    fazer(p, Folha::Numerar)?;
+    p.clicar(&Acao::Usar(Ferramenta::Cortar))?;
+    executar(&p.eu, Acao::Pagina(0));
+    executar(&p.eu, Acao::Ajustar { inteira: true });
+    p.descansar();
+    let q = p.pagina()?;
+    p.arrastar((q.x + q.w * 0.1, q.y + q.h * 0.02), (q.x + q.w * 0.95, q.y + q.h * 0.6));
+    p.foto("cortar")?;
+    fazer(p, Folha::Cortar { todas: true })?;
+    p.foto("cortado")?;
+    let t = p.da_aba(|a| a.tamanhos.clone())?;
+    if t.iter().any(|t| (t.0 - 506.0).abs() > 4.0 || (t.1 - 488.0).abs() > 4.0) {
+        return falha(format!("o corte deixou as páginas com {t:?}"));
+    }
+    executar(&p.eu, Acao::Salvar);
+    p.esperar("salvar as páginas", |a| a.aba().is_some_and(|a| !a.situacao.alterado))?;
+    let s = texto(&abrir(&f)?)?;
+    if !s.contains("2 de 5") || !s.contains("5 de 5") {
+        return falha("os números não foram para o arquivo");
+    }
+
+    // Em qualquer largura, os comandos ficam dentro da faixa e nenhum encobre outro
+    let antes = p.eu.borrow().tamanho();
+    for w in [720f32, 860.0, 1000.0, 1200.0] {
+        p.redimensionar(w.min(antes.0), antes.1.min(700.0));
+        for (g, uso) in [
+            (Grupo::Comentar, Some(Ferramenta::Caneta)),
+            (Grupo::Proteger, Some(Ferramenta::Tarjar)),
+            (Grupo::Assinar, None),
+            (Grupo::Paginas, None),
+            (Grupo::Paginas, Some(Ferramenta::Numerar)),
+            (Grupo::Paginas, Some(Ferramenta::Cortar)),
+        ] {
+            p.eu.borrow_mut().grupo = Some(g);
+            p.da_aba(|a| (a.ferramenta, a.corte) = (uso, (uso == Some(Ferramenta::Cortar)).then_some((0, crate::tela::r(50.0, 50.0, 200.0, 200.0)))))?;
+            if w == 720.0 {
+                p.foto(&format!("estreita {g:?} {uso:?}"))?;
+            }
+            p.eu.borrow_mut().sujo = true;
+            p.descansar();
+            let a = p.eu.borrow();
+            let dir = a.tamanho().0;
+            let l: Vec<R> = a.areas.iter().filter(|x| x.r.y > 40.0 && x.r.pe() < 133.0 && x.r.x > 48.0).map(|x| x.r).collect();
+            for (i, x) in l.iter().enumerate() {
+                if x.dir() > dir - 4.0 || l[..i].iter().any(|o| o.dentro(0.5).cruza(&x.dentro(0.5))) {
+                    return falha(format!("com {w} de largura, um comando de {g:?} {uso:?} saiu do lugar: {} a {}", x.x, x.dir()));
+                }
+            }
+        }
+    }
+    p.da_aba(|a| (a.ferramenta, a.corte) = (None, None))?;
+    p.redimensionar(antes.0, antes.1);
+    p.eu.borrow_mut().grupo = Some(Grupo::Comentar);
     Ok(())
 }
 

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Yago Roberto Reis Costa
 //! Um documento aberto: onde cada página fica, o que já foi desenhado e o que está selecionado.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -41,6 +41,8 @@ pub enum Ferramenta {
     Caneta,
     Texto,
     Tarjar,
+    Numerar,
+    Cortar,
 }
 
 pub struct Desenhada {
@@ -91,6 +93,11 @@ pub struct Aba {
     pub busca: Busca,
     pub ferramenta: Option<Ferramenta>,
     pub tarjas: Vec<(usize, R)>,
+    /// As páginas escolhidas nas miniaturas, e a de onde o Shift conta.
+    pub escolhidas: BTreeSet<usize>,
+    pub ancora: usize,
+    /// A parte da página que o corte deixa.
+    pub corte: Option<(usize, R)>,
     pub posta: Option<Posta>,
     /// Anotação tocada: página, número e lugar.
     pub anotacao: Option<(usize, usize, R)>,
@@ -127,6 +134,9 @@ impl Aba {
             busca: Busca::default(),
             ferramenta: None,
             tarjas: Vec::new(),
+            escolhidas: BTreeSet::new(),
+            ancora: 0,
+            corte: None,
             posta: None,
             anotacao: None,
             texto: None,
@@ -151,6 +161,11 @@ impl Aba {
         self.folhas.clear();
         self.minis.clear();
         self.detalhe = None;
+    }
+
+    pub fn esquecer_conteudos(&mut self) {
+        self.conteudos.clear();
+        self.pedidos.clear();
     }
 
     // ---------- Onde cada página fica ----------
@@ -319,8 +334,9 @@ impl Aba {
             self.folhas.retain(|i, _| perto.contains(i));
         }
         for i in minis {
-            if !self.minis.get(i).is_some_and(|d| d.versao == versao) {
-                l.push(Querer::Miniatura { pagina: *i, escala: LARGURA_MINI * esc / self.tamanhos[*i].0 });
+            let escala = LARGURA_MINI * esc / self.tamanhos[*i].0;
+            if !self.minis.get(i).is_some_and(|d| d.versao == versao && (d.escala - escala).abs() < 1e-3) {
+                l.push(Querer::Miniatura { pagina: *i, escala });
             }
         }
         for (i, _) in &v {

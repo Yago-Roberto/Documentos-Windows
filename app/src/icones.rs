@@ -85,6 +85,18 @@ icones! {
     (Cores, "color_20_regular.svg", "color_16_regular.svg"),
     (Fora, "open_20_regular.svg", "open_16_regular.svg"),
     (Codigo, "code_20_regular.svg", "code_16_regular.svg"),
+    (GirarAntes, "arrow_rotate_counterclockwise_20_regular.svg", "arrow_rotate_counterclockwise_16_regular.svg"),
+    (Duplicar, "document_multiple_20_regular.svg", "document_multiple_16_regular.svg"),
+    (EmBranco, "document_one_page_add_20_regular.svg", "document_one_page_add_16_regular.svg"),
+    (DeArquivo, "document_arrow_left_20_regular.svg", "document_arrow_left_16_regular.svg"),
+    (Extrair, "document_arrow_right_20_regular.svg", "document_arrow_right_16_regular.svg"),
+    (Numerar, "document_page_number_20_regular.svg", "document_page_number_20_regular.svg"),
+    (Cortar, "crop_20_regular.svg", "crop_16_regular.svg"),
+    (Inverter, "arrow_swap_20_regular.svg", "arrow_swap_16_regular.svg"),
+    (Recortar, "cut_20_regular.svg", "cut_16_regular.svg"),
+    (Copiar, "copy_20_regular.svg", "copy_16_regular.svg"),
+    (Colar, "clipboard_paste_20_regular.svg", "clipboard_paste_16_regular.svg"),
+    (Sobre, "info_20_regular.svg", "info_16_regular.svg"),
     (Licenca, "document_ribbon_20_regular.svg", "document_ribbon_16_regular.svg"),
 }
 

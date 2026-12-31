@@ -13,7 +13,8 @@ use nucleo::conv::formatos::extensao;
 
 use crate::aba::{Aba, Fase, Ferramenta, LARGURA_MINI, PONTO};
 use crate::bancada::Qual;
-use crate::janela::{Acao, App, Area, BARRA, CORES, FERRAMENTAS, Lugar, PAPEL, STATUS, Uso};
+use crate::folhas::{Folha, em_volta_da_mini};
+use crate::janela::{Acao, App, Area, BARRA, CORES, Grupo, Lugar, PAPEL, STATUS, Uso};
 use crate::tela::{Cor, ESCURO, FORTE, Lado, NORMAL, R, RAIO, RAIO_GRANDE, Tela, r};
 use crate::win::{self, Botao};
 
@@ -54,6 +55,7 @@ pub fn icone_do_tipo(e: &str, escuro: bool) -> (Icone, Cor) {
 /// O ícone de um item de menu.
 fn icone_do_item(a: &Acao) -> Option<Icone> {
     Some(match a {
+        Acao::Folha(f) => return crate::folhas::icone(*f),
         Acao::Ajustar { inteira: false } => Icone::Largura,
         Acao::Ajustar { inteira: true } => Icone::Inteira,
         Acao::SalvarComo => Icone::Salvar,
@@ -671,7 +673,7 @@ impl App {
             Fase::Pronta => {
                 self.pintar_paginas(i);
                 if self.tem_opcoes() {
-                    self.pintar_opcoes_da_ferramenta(i, r(m.x, m.y - 44.0, m.w, 44.0));
+                    self.pintar_grupo(i, r(m.x, m.y - 44.0, m.w, 44.0));
                 }
             }
             Fase::Texto => {
@@ -723,7 +725,7 @@ impl App {
     }
 
     /// Um traço em pé entre dois grupos de botões. Devolve onde o próximo começa.
-    fn divisa(&mut self, x: f32, cy: f32) -> f32 {
+    pub fn divisa(&mut self, x: f32, cy: f32) -> f32 {
         self.tela.cheio(r(x + 6.0, cy - 10.0, 1.0, 20.0), self.tela.tema.borda);
         x + 13.0
     }
@@ -735,8 +737,6 @@ impl App {
         let cy = y + 18.0;
         let s = self.abas[i].situacao;
         let pronta = *fase == Fase::Pronta;
-        // Sem largura, as ferramentas ficam só com o ícone
-        let curta = w < 960.0;
         let mut x = self.largura_menu() + 12.0;
         if pronta {
             let e = if self.pref.painel == 'm' { Estilo::Ligado } else { Estilo::Simples };
@@ -744,19 +744,20 @@ impl App {
         }
         if pronta && pdf {
             x = self.divisa(x - 4.0, cy);
-            for (ic, texto, acao) in FERRAMENTAS {
-                let sim = match acao {
-                    Acao::Usar(f) => self.abas[i].ferramenta == Some(f),
-                    _ => self.abas[i].posta.is_some(),
-                };
-                let e = if sim { Estilo::Escolhido } else { Estilo::Simples };
-                x += self.botao(x, y, 36.0, if curta { "" } else { texto }, Some(ic), e, acao, if curta { texto } else { "" }) + 4.0;
-            }
-            x = self.divisa(x - 4.0, cy);
-            for (ic, pode, acao, d) in
-                [(Icone::Desfazer, s.pode_desfazer, Acao::Desfazer, "Desfazer (Ctrl+Z)"), (Icone::Refazer, s.pode_refazer, Acao::Refazer, "Refazer (Ctrl+Y)")]
-            {
-                x += self.botao(x, y, 36.0, "", Some(ic), if pode { Estilo::Simples } else { Estilo::Desligado }, acao, d) + 4.0;
+            let t = self.tela.tema;
+            for (g, texto) in Grupo::TODOS {
+                let sim = self.grupo == Some(g);
+                // A largura é a da letra forte, para os vizinhos não andarem quando o grupo muda
+                let a = r(x, y, self.tela.largura(texto, FORTE, 14.0) + 20.0, 36.0);
+                if self.passa(&a) {
+                    self.tela.redondo(a, RAIO, t.alto);
+                }
+                self.tela.escrever(texto, a.cx(), a.cy(), if sim { FORTE } else { NORMAL }, 14.0, if sim { t.texto } else { t.apagado }, Lado::Centro);
+                if sim {
+                    self.tela.redondo(r(a.x + 10.0, a.pe() - 3.0, a.w - 20.0, 3.0), 1.5, t.primaria);
+                }
+                self.area(a, Acao::Grupo(g), if sim { "Esconder os comandos" } else { "" });
+                x += a.w + 2.0;
             }
         }
         let mut dir = w - 12.0;
@@ -767,7 +768,7 @@ impl App {
             self.botao(dir, y + 2.0, 32.0, "Salvar", Some(Icone::Salvar), e, Acao::Salvar, "Salvar por cima do arquivo (Ctrl+S)");
             dir -= 6.0;
         }
-        let mais = if self.lista.is_some() { Estilo::Ligado } else { Estilo::Simples };
+        let mais = if self.lista.as_ref().is_some_and(|l| l.itens.iter().any(|i| i.2 == Acao::Imprimir)) { Estilo::Ligado } else { Estilo::Simples };
         for (ic, e, acao, d) in [
             (Icone::Mais, mais, Acao::Mais, "Mais opções"),
             (Icone::Imprimir, Estilo::Simples, Acao::Imprimir, "Imprimir (Ctrl+P)"),
@@ -777,14 +778,48 @@ impl App {
             self.botao(dir, y, 36.0, "", Some(ic), e, acao, d);
             dir -= 4.0;
         }
+        if pronta && pdf {
+            self.divisa(dir - 9.0, cy);
+            dir -= 9.0;
+            for (ic, pode, acao, d) in
+                [(Icone::Refazer, s.pode_refazer, Acao::Refazer, "Refazer (Ctrl+Y)"), (Icone::Desfazer, s.pode_desfazer, Acao::Desfazer, "Desfazer (Ctrl+Z)")]
+            {
+                dir -= 36.0;
+                self.botao(dir, y, 36.0, "", Some(ic), if pode { Estilo::Simples } else { Estilo::Desligado }, acao, d);
+                dir -= 4.0;
+            }
+        }
         let x = self.largura_menu();
         self.tela.linha(x + 1.0, BARRA + 47.0, w - x);
     }
 
-    /// A linha com as opções da ferramenta ligada ou da assinatura solta na página.
-    fn pintar_opcoes_da_ferramenta(&mut self, i: usize, a: R) {
+    /// A linha com os comandos do grupo aberto e as opções da ferramenta ligada.
+    fn pintar_grupo(&mut self, i: usize, a: R) {
         let t = self.tela.tema;
+        self.tela.cheio(a, t.camada);
         self.tela.linha(a.x, a.pe() - 1.0, a.w);
+        let a = r(a.x + 7.0, a.y, a.w - 15.0, 38.0);
+        self.tela.contornado(a, RAIO, t.cartao, t.linha, 1.0);
+        let comandos: &[(Icone, &str, Acao)] = match self.grupo {
+            Some(Grupo::Paginas) => return self.pintar_grupo_das_folhas(i, a),
+            Some(Grupo::Comentar) => &[
+                (Icone::Marcar, "Marcar", Acao::Usar(Ferramenta::Marcar)),
+                (Icone::Caneta, "Caneta", Acao::Usar(Ferramenta::Caneta)),
+                (Icone::Texto, "Texto", Acao::Usar(Ferramenta::Texto)),
+            ],
+            Some(Grupo::Assinar) => &[(Icone::Assinar, "Pôr assinatura", Acao::Assinar)],
+            Some(Grupo::Proteger) => &[(Icone::Tarjar, "Tarjar trechos", Acao::Usar(Ferramenta::Tarjar)), (Icone::Senha, "Pôr senha", Acao::Levar(Qual::Senha, self.abas[i].caminho.clone()))],
+            None => return,
+        };
+        let mut x = a.x + 6.0;
+        for (ic, texto, acao) in comandos {
+            let sim = matches!(acao, Acao::Usar(f) if self.abas[i].ferramenta == Some(*f));
+            x += self.botao(x, a.cy() - 16.0, 32.0, texto, Some(*ic), if sim { Estilo::Escolhido } else { Estilo::Simples }, acao.clone(), "") + 2.0;
+        }
+        if self.abas[i].ferramenta.is_none() && self.abas[i].posta.is_none() {
+            return;
+        }
+        x = self.divisa(x, a.cy()) + 4.0;
         let n = self.abas[i].tarjas.len();
         let (texto, cores, tamanho, botao) = match self.abas[i].ferramenta {
             Some(Ferramenta::Marcar) => ("Arraste sobre o texto".to_string(), Some(0), None, None),
@@ -804,12 +839,9 @@ impl App {
                 };
                 (s, None, None, (n > 0).then_some(("Criar PDF tarjado", Acao::Tarjar)))
             }
-            None => ("Arraste a assinatura até o lugar".into(), None, None, Some(("Fixar", Acao::FixarAssinatura))),
+            _ => ("Arraste a assinatura até o lugar".into(), None, None, Some(("Fixar", Acao::FixarAssinatura))),
         };
-        let mut x = a.x + 16.0;
         if let Some(k) = cores {
-            self.tela.escrever("Cor", x, a.cy(), NORMAL, 14.0, t.texto, Lado::Esquerda);
-            x += self.tela.largura("Cor", NORMAL, 14.0) + 12.0;
             for (n, (nome, c)) in CORES.iter().enumerate() {
                 let b = r(x, a.cy() - 16.0, 32.0, 32.0);
                 let sim = self.cores[k] == n;
@@ -819,7 +851,7 @@ impl App {
                 let q = b.dentro(6.0);
                 if sim {
                     self.tela.redondo(q.dentro(-4.0), 14.0, t.texto);
-                    self.tela.redondo(q.dentro(-2.0), 12.0, t.camada);
+                    self.tela.redondo(q.dentro(-2.0), 12.0, t.cartao);
                     self.tela.redondo(q, 10.0, *c);
                 } else {
                     self.tela.contornado(q, 10.0, *c, 0x8A8A8A, 1.0);
@@ -830,14 +862,17 @@ impl App {
             x += 8.0;
         }
         if let Some((nome, valor, menos, mais)) = tamanho {
-            self.tela.escrever(nome, x, a.cy(), NORMAL, 14.0, t.texto, Lado::Esquerda);
-            x += self.tela.largura(nome, NORMAL, 14.0) + 8.0;
+            // Numa janela estreita, os botões de mais e menos bastam
+            if a.w > 720.0 {
+                self.tela.escrever(nome, x, a.cy(), NORMAL, 14.0, t.texto, Lado::Esquerda);
+                x += self.tela.largura(nome, NORMAL, 14.0) + 8.0;
+            }
             self.botao(x, a.cy() - 16.0, 32.0, "", Some(Icone::Menos), Estilo::Simples, menos, "Diminuir");
             self.tela.escrever(&valor, x + 50.0, a.cy(), NORMAL, 14.0, t.texto, Lado::Centro);
             self.botao(x + 68.0, a.cy() - 16.0, 32.0, "", Some(Icone::Abrir), Estilo::Simples, mais, "Aumentar");
             x += 112.0;
         }
-        let mut dir = a.dir() - 12.0;
+        let mut dir = a.dir() - 6.0;
         if let Some((s, acao)) = botao {
             dir -= self.largura_botao(s, false);
             self.botao(dir, a.cy() - 16.0, 32.0, s, None, Estilo::Primario, acao, "");
@@ -896,7 +931,10 @@ impl App {
 
         let (v, duas) = (self.vista(), self.pref.duas);
         let q = &self.abas[i];
-        let s = format!("Página {} de {}", q.atual(&v, duas) + 1, q.tamanhos.len());
+        let s = match q.escolhidas.len() {
+            0 | 1 => format!("Página {} de {}", q.atual(&v, duas) + 1, q.tamanhos.len()),
+            n => format!("{n} páginas escolhidas de {}", q.tamanhos.len()),
+        };
         let lw = self.tela.largura(&s, NORMAL, 12.0) + 16.0;
         escrito(self, r(a.x + 4.0, cy - 12.0, lw, 24.0), &s, Acao::IrPara, "Ir para página (Ctrl+G)");
     }
@@ -915,6 +953,7 @@ impl App {
         let k = a.zoom * PONTO;
         let visiveis = a.visiveis(&v, duas);
         let atual = a.atual(&v, duas);
+        let mut cortes = Vec::new();
         for (p, q) in &visiveis {
             self.tela.cheio(q.dentro(-1.0), t.linha);
             self.tela.cheio(*q, papel);
@@ -954,7 +993,10 @@ impl App {
                 self.tela.cheio(x, 0);
             }
             if let Some((_, pontos, tarja)) = andamento.as_ref().filter(|x| x.0 == *p) {
-                if *tarja {
+                if *tarja && a.ferramenta == Some(Ferramenta::Cortar) {
+                    let ((x0, y0), (x1, y1)) = (pontos[0], pontos[1]);
+                    cortes.push((*q, a.na_tela(q, r(x0.min(x1), y0.min(y1), (x0 - x1).abs(), (y0 - y1).abs()))));
+                } else if *tarja {
                     let ((x0, y0), (x1, y1)) = (pontos[0], pontos[1]);
                     let x = a.na_tela(q, r(x0.min(x1), y0.min(y1), (x0 - x1).abs(), (y0 - y1).abs()));
                     self.tela.cheio(x, 0);
@@ -963,6 +1005,9 @@ impl App {
                     let l: Vec<_> = pontos.iter().map(|p| (q.x + p.0 * k, q.y + p.1 * k)).collect();
                     self.tela.traco(&l, espessura * k, caneta);
                 }
+            }
+            if let Some((_, x)) = a.corte.filter(|x| x.0 == *p) {
+                cortes.push((*q, a.na_tela(q, x)));
             }
             if let Some((ap, _, x)) = &a.anotacao
                 && ap == p
@@ -998,6 +1043,14 @@ impl App {
             }
             _ => {}
         }
+        for (q, c) in cortes {
+            self.pintar_corte(&q, c);
+        }
+        if self.abas[i].ferramenta == Some(Ferramenta::Numerar) {
+            for (p, q) in &visiveis {
+                self.pintar_numero(i, *p, q);
+            }
+        }
         draw::pop_clip();
 
         if let Some(b) = self.barra_de_rolagem() {
@@ -1018,19 +1071,29 @@ impl App {
     fn pintar_painel(&mut self, i: usize, m: R, atual: usize) {
         let t = self.tela.tema;
         if self.pref.painel == 'm' {
+            let pdf = self.abas[i].pdf;
+            let recortadas = self.recortadas(self.abas[i].id, self.abas[i].situacao.versao).to_vec();
             for p in self.abas[i].minis_visiveis(&m) {
                 let a = &mut self.abas[i];
+                // O fundo mostra em que páginas os comandos vão mexer
+                let escolhida = if a.escolhidas.is_empty() { p == atual } else { a.escolhidas.contains(&p) };
                 let (y, h) = a.mini(p);
                 let q = r(m.x + (m.w - LARGURA_MINI) / 2.0, m.y + y - a.rolagem_painel, LARGURA_MINI, h);
-                let sim = p == atual;
+                let sim = p == atual || escolhida;
+                if escolhida && pdf {
+                    self.tela.redondo(em_volta_da_mini(&q), RAIO, mistura(t.primaria, t.camada, 0.22));
+                }
                 self.tela.redondo(q.dentro(if sim { -2.0 } else { -1.0 }), 3.0, if sim { t.primaria } else { t.borda });
                 self.tela.cheio(q, if self.pref.noturno { 0x181818 } else { 0xFFFFFF });
                 if let Some(d) = a.minis.get_mut(&p) {
                     self.tela.imagem(&mut d.imagem, q);
                 }
+                if recortadas.contains(&p) {
+                    self.tela.veu(q, t.camada, 150);
+                }
                 let (f, c) = if sim { (FORTE, t.texto) } else { (NORMAL, t.apagado) };
                 self.tela.escrever(&(p + 1).to_string(), q.cx(), q.pe() + 14.0, f, 12.0, c, Lado::Centro);
-                self.area(cortado(q, &m), Acao::Pagina(p), "");
+                self.area(cortado(if pdf { em_volta_da_mini(&q) } else { q }, &m), if pdf { Acao::Folha(Folha::Escolher(p)) } else { Acao::Pagina(p) }, "");
             }
             return;
         }
