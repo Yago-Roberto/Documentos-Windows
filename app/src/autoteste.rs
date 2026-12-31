@@ -18,7 +18,8 @@ use crate::aba::{Aba, Fase, Ferramenta};
 use crate::bancada::{Estado, Ficha, Mudar, Qual};
 use crate::janela::{Acao, App, Evento, Lugar, Uso, executar, volta};
 use crate::tela::R;
-use guardado::{Pastas, entregar, ler_recentes};
+use crate::win::Botao;
+use guardado::{Escolha, Pastas, entregar, ler_preferencias, ler_recentes};
 
 type Eu = Rc<RefCell<App>>;
 
@@ -202,6 +203,16 @@ impl Prova {
         self.eu.borrow_mut().aba().map(f).ok_or(Erro::Falhou("nenhum documento aberto".into()))
     }
 
+    /// Muda o tamanho de dentro da janela, em pontos de tela a 100%.
+    fn redimensionar(&self, w: f32, h: f32) {
+        let (mut j, w, h, moldura) = {
+            let a = self.eu.borrow();
+            (a.janela.clone(), a.tela.p(w), a.tela.p(h), a.moldura)
+        };
+        if moldura { crate::win::tamanho(j.raw_handle() as _, w, h) } else { j.set_size(w, h) }
+        self.descansar();
+    }
+
     fn versao(&self) -> u64 {
         self.da_aba(|a| a.situacao.versao).unwrap_or(0)
     }
@@ -275,6 +286,8 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     let _a = app::App::default();
     let eu = App::novo(pastas.clone());
     eu.borrow_mut().escuro = Some(false);
+    // A captura não enxerga a transparência; o Mica é fotografado à parte, na tela
+    eu.borrow_mut().pref.mica = Some(false);
     eu.borrow_mut().mostrar();
     let janela = eu.borrow().janela.clone();
     janela.wait_for_expose();
@@ -328,7 +341,32 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     p.clicar(&Acao::FecharBusca)?;
     executar(&p.eu, Acao::Pagina(0));
 
-    // Editor
+    // Arrastar o controle de zoom até o meio do trilho
+    let k = p.eu.borrow().trilho.ok_or(Erro::Falhou("o controle de zoom não está na tela".into()))?;
+    p.arrastar((k.x + 5.0, k.cy()), (k.dir() - 5.0, k.cy()));
+    if p.da_aba(|a| a.zoom)? < 3.0 {
+        return falha("o controle de zoom não ampliou a página");
+    }
+    p.arrastar((k.dir() - 5.0, k.cy()), (k.cx() + 1.0, k.cy()));
+    if p.da_aba(|a| a.zoom)? != 1.0 {
+        return falha("o meio do controle de zoom não é 100%");
+    }
+    executar(&p.eu, Acao::Ajustar { inteira: false });
+
+    // Editor. A linha de opções não pode mexer na página que está sendo lida
+    p.mandar(Evento::Roda { x: 600.0, y: 400.0, dx: 0.0, dy: 2.0 });
+    p.descansar();
+    let antes = p.pagina()?.y;
+    p.clicar(&Acao::Usar(Ferramenta::Marcar))?;
+    p.descansar();
+    let com = p.pagina()?.y;
+    p.clicar(&Acao::Usar(Ferramenta::Marcar))?;
+    p.descansar();
+    let depois = p.pagina()?.y;
+    if (antes - com).abs() > 0.6 || (antes - depois).abs() > 0.6 {
+        return falha(format!("a página andou ao abrir a ferramenta: {antes}, {com} e {depois}"));
+    }
+    executar(&p.eu, Acao::Pagina(0));
     p.clicar(&Acao::Usar(Ferramenta::Marcar))?;
     let q = p.achar("Concreto armado: fck 30 MPa")?;
     let v = p.versao();
@@ -545,14 +583,13 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     if p.eu.borrow().abas.len() != n {
         return falha("o mesmo arquivo abriu duas abas");
     }
-    p.clicar(&Acao::Ir(Lugar::Sobre))?;
-    p.foto("sobre")?;
+    configuracoes(&mut p, &pastas)?;
+    moldura(&mut p)?;
     if crate::win::no_abrir_com() == Some((false, false)) {
         p.clicar(&Acao::AbrirCom(true))?;
         if crate::win::no_abrir_com() != Some((true, true)) {
             return falha("o programa não entrou no \"Abrir com\"");
         }
-        p.foto("no abrir com")?;
         p.clicar(&Acao::AbrirCom(false))?;
         if crate::win::no_abrir_com() != Some((false, false)) {
             return falha("o programa não saiu do \"Abrir com\"");
@@ -566,6 +603,92 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     executar(&p.eu, Acao::Sair);
     if !p.eu.borrow().acabou || ler_recentes(&pastas).len() < 6 {
         return falha("o programa não terminou direito");
+    }
+    Ok(())
+}
+
+/// Troca o tema e a cor de destaque como a pessoa trocaria, e confere que ficam guardados.
+fn configuracoes(p: &mut Prova, pastas: &Pastas) -> Result<(), Erro> {
+    p.clicar(&Acao::Ir(Lugar::Configuracoes))?;
+    p.foto("configurações")?;
+    let escuro = |p: &Prova| p.eu.borrow().tela.tema.escuro;
+    p.clicar(&Acao::EscolherTema)?;
+    p.foto("escolher o tema")?;
+    p.clicar(&Acao::Tema(Escolha::Escuro))?;
+    p.descansar();
+    if !escuro(p) || ler_preferencias(pastas).tema != Escolha::Escuro {
+        return falha("o tema escuro não ficou valendo");
+    }
+    p.foto("configurações no escuro")?;
+    // Pelo teclado: abre a lista, desce um item e escolhe
+    let onde = p.eu.borrow().focaveis().position(|a| a.acao == Acao::EscolherTema);
+    p.eu.borrow_mut().foco = onde;
+    let tecla = |tecla: Key| Evento::Tecla { tecla, ctrl: false, shift: false };
+    p.mandar(tecla(Key::Enter));
+    p.descansar();
+    p.mandar(tecla(Key::Down));
+    p.mandar(tecla(Key::Down));
+    p.foto("tema pelo teclado")?;
+    p.mandar(tecla(Key::Enter));
+    p.descansar();
+    if escuro(p) || ler_preferencias(pastas).tema != Escolha::Windows {
+        return falha("escolher o tema pelo teclado não voltou ao do Windows");
+    }
+    if p.eu.borrow().tons.is_some() {
+        let cor = p.eu.borrow().tela.tema.primaria;
+        p.clicar(&Acao::Destaque)?;
+        p.descansar();
+        if p.eu.borrow().tela.tema.primaria == cor || ler_preferencias(pastas).destaque {
+            return falha("a cor de destaque não mudou");
+        }
+        p.foto("destaque framboesa")?;
+        p.clicar(&Acao::Destaque)?;
+    }
+    if p.eu.borrow().mica_pode {
+        p.clicar(&Acao::Mica)?;
+        if ler_preferencias(pastas).mica != Some(true) {
+            return falha("o Mica não ficou guardado");
+        }
+        p.clicar(&Acao::Mica)?;
+    }
+    Ok(())
+}
+
+/// A barra de título é do programa, mas quem arrasta, maximiza e redimensiona é o Windows.
+fn moldura(p: &mut Prova) -> Result<(), Erro> {
+    if !p.eu.borrow().moldura {
+        return if cfg!(windows) { falha("a barra de título do programa não entrou") } else { Ok(()) };
+    }
+    p.descansar();
+    let (w, h) = p.eu.borrow().tamanho();
+    let ver = |x: f32, y: f32| {
+        let a = p.eu.borrow();
+        crate::win::o_que_ha_em(a.janela.raw_handle() as _, a.tela.p(x), a.tela.p(y))
+    };
+    for (x, y, certo) in [
+        (20.0, 20.0, "barra"),
+        (w - 160.0, 20.0, "barra"),
+        (w - 120.0, 20.0, "programa"),
+        (w - 70.0, 20.0, "maximizar"),
+        (w - 20.0, 20.0, "programa"),
+        (100.0, 20.0, "programa"),
+        (w / 2.0, h / 2.0, "programa"),
+        (w / 2.0, 1.0, "borda de cima"),
+    ] {
+        let e = ver(x, y);
+        if e != certo {
+            return falha(format!("em {x} x {y} a janela tem {e}, e não {certo}"));
+        }
+    }
+    p.clicar(&Acao::Janela(Botao::Maximizar))?;
+    p.esperar("maximizar", |a| a.janela.maximize_active())?;
+    p.foto("maximizada")?;
+    p.clicar(&Acao::Janela(Botao::Maximizar))?;
+    p.esperar("restaurar", |a| !a.janela.maximize_active())?;
+    p.descansar();
+    let agora = p.eu.borrow().tamanho();
+    if (agora.0 - w).abs() > 1.0 || (agora.1 - h).abs() > 1.0 {
+        return falha(format!("a janela voltou com {agora:?}, e não {:?}", (w, h)));
     }
     Ok(())
 }
@@ -598,7 +721,6 @@ fn ferramentas(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
     p.foto("conversor vazio")?;
     p.soltar(&["Notas da obra.md", "Armaduras.csv", "Com senha.pdf"].map(em), None)?;
     p.clicar(&Acao::Mudar(Mudar::Alvo("docx")))?;
-    p.esperar("a prévia do conversor", |a| a.bancada().is_some_and(|b| matches!(b.previa, Some((_, Some(_))))))?;
     p.foto("conversor")?;
     let l = p.fazer()?;
     conferir(nomes(&l) == ["Notas da obra.docx", "Armaduras.docx"], &format!("a conversão gerou {:?}", nomes(&l)))?;
@@ -715,12 +837,8 @@ fn ferramentas(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
     conferir(fotos.iter().all(|f| f.exists()) && !em("Fachada 001.png").exists(), "desfazer não voltou os nomes")?;
 
     // Janela pequena: tudo continua ao alcance
-    let (mut janela, antes) = {
-        let a = p.eu.borrow();
-        (a.janela.clone(), (a.janela.w(), a.janela.h()))
-    };
-    let (w, h) = (p.eu.borrow().tela.p(740.0), p.eu.borrow().tela.p(520.0));
-    janela.set_size(w, h);
+    let antes = p.eu.borrow().tamanho();
+    p.redimensionar(740.0, 520.0);
     p.foto("renomear em janela pequena")?;
     let max = p.eu.borrow_mut().bancada().map_or(0.0, |b| b.maximo.1);
     let (x, _) = p.eu.borrow().coluna_das_opcoes();
@@ -731,8 +849,19 @@ fn ferramentas(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
     p.foto("conversor em janela pequena")?;
     p.clicar(&Acao::Ir(Lugar::Ferramentas))?;
     p.foto("ferramentas em janela pequena")?;
-    janela.set_size(antes.0, antes.1);
-    p.descansar();
+    p.clicar(&Acao::Ir(Lugar::Configuracoes))?;
+    p.foto("configurações em janela pequena")?;
+    // Com muitas abas, a da frente continua à vista
+    let id = p.eu.borrow().abas[0].id;
+    let ultima = p.eu.borrow().abas.last().map_or(id, |a| a.id);
+    for id in [id, ultima] {
+        executar(&p.eu, Acao::Ir(Lugar::Documento(id)));
+        p.foto("abas em janela pequena")?;
+        if !p.eu.borrow().areas.iter().any(|a| a.acao == Acao::Ir(Lugar::Documento(id))) {
+            return falha("a aba da frente sumiu da barra");
+        }
+    }
+    p.redimensionar(antes.0, antes.1);
 
     // As que usam o editor
     abrir_com(p, Qual::Tarjar, &[em("Ensaio.pdf")])?;

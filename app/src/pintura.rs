@@ -5,34 +5,58 @@
 use chrono::{DateTime, Local, TimeZone};
 use fltk::draw;
 use fltk::prelude::*;
+use guardado::Escolha;
+use guardado::aparencia::{do_zoom, mistura};
+use guardado::icones::Icone;
 use nucleo::arquivo::{nome, tamanho_legivel};
 use nucleo::conv::formatos::extensao;
 
 use crate::aba::{Aba, Fase, Ferramenta, LARGURA_MINI, PONTO};
 use crate::bancada::Qual;
-use crate::icones::Icone;
-use crate::janela::{Acao, App, Area, CORES, FERRAMENTAS, Lugar, PAPEL, Uso};
-use crate::tela::{ESCURO, Cor, FORTE, LEVE, Lado, NORMAL, R, Tela, r};
+use crate::janela::{Acao, App, Area, BARRA, CORES, FERRAMENTAS, Lugar, PAPEL, STATUS, Uso};
+use crate::tela::{Cor, ESCURO, FORTE, Lado, NORMAL, R, RAIO, RAIO_GRANDE, Tela, r};
+use crate::win::{self, Botao};
 
 pub const REPOSITORIO: &str = "https://github.com/Yago-Roberto/Documentos-Windows";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Estilo {
+    /// Sem fundo, só com o mouse em cima.
     Simples,
+    /// O botão comum, com borda.
+    Comum,
+    /// Um botão simples que está ligado.
+    Ligado,
+    /// A ferramenta ou a opção em uso.
     Escolhido,
     Primario,
     Desligado,
 }
 
-pub fn cor_do_tipo(e: &str) -> Cor {
-    match e {
-        "pdf" => 0x8A5F78,
-        "epub" | "mobi" | "fb2" => 0x5B6F9C,
-        "csv" | "tsv" => 0x4E7568,
-        "xps" | "oxps" | "cbz" | "cbt" => 0x7A6A4C,
-        "heic" | "heif" | "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "avif" | "svg" => 0x80604F,
-        _ => 0x666C80,
-    }
+/// O ícone e a cor de cada tipo de arquivo.
+pub fn icone_do_tipo(e: &str, escuro: bool) -> (Icone, Cor) {
+    let (i, claro, noite) = match e {
+        "pdf" => (Icone::Pdf, 0xB3261E, 0xFF99A4),
+        "epub" | "mobi" | "fb2" | "xps" | "oxps" | "cbz" | "cbt" => (Icone::Livro, 0x6B3FA0, 0xC9A7F5),
+        "csv" | "tsv" | "xlsx" | "xls" => (Icone::Tabela, 0x1B7346, 0x7FD6A4),
+        "heic" | "heif" | "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "avif" | "svg" => (Icone::Imagem, 0x8A4B08, 0xF0B27A),
+        "md" | "markdown" | "txt" | "log" | "html" | "htm" | "json" | "srt" | "vtt" | "docx" | "doc" => (Icone::Escrito, 0x4A5568, 0xB8C4D6),
+        _ => (Icone::Papel, 0x4A5568, 0xB8C4D6),
+    };
+    (i, if escuro { noite } else { claro })
+}
+
+/// O ícone de um item de menu.
+fn icone_do_item(a: &Acao) -> Option<Icone> {
+    Some(match a {
+        Acao::Ajustar { inteira: false } => Icone::Largura,
+        Acao::Ajustar { inteira: true } => Icone::Inteira,
+        Acao::SalvarComo => Icone::Salvar,
+        Acao::Imprimir => Icone::Imprimir,
+        Acao::Levar(..) => Icone::Converter,
+        Acao::AbrirPasta | Acao::PastaDe(_) => Icone::Pasta,
+        _ => return None,
+    })
 }
 
 /// O retângulo em volta de quatro cantos.
@@ -80,58 +104,114 @@ impl App {
         (self.em_cima || !self.coberto()) && a.tem(x, y) && self.corte.is_none_or(|c| c.tem(x, y))
     }
 
-    /// Botão arredondado; devolve a largura. Sem texto, é só o ícone.
+    /// Botão do tamanho do texto; devolve a largura. Sem texto, é só o ícone.
     #[allow(clippy::too_many_arguments)]
     pub fn botao(&mut self, x: f32, y: f32, h: f32, texto: &str, icone: Option<Icone>, e: Estilo, acao: Acao, dica: &'static str) -> f32 {
-        let t = self.tela.tema;
-        let f = if e == Estilo::Primario { FORTE } else { NORMAL };
-        let letra = if texto.is_empty() { 0.0 } else { self.tela.largura(texto, f, 14.0) };
-        let w = match (icone, texto.is_empty()) {
-            (Some(_), true) => h,
-            (Some(_), false) => letra + 52.0,
-            _ => letra + 36.0,
-        };
-        let a = r(x, y, w, h);
-        let passa = e != Estilo::Desligado && self.passa(&a);
-        let (fundo, c) = match e {
-            Estilo::Simples => (passa.then_some(t.alto), t.texto),
-            Estilo::Escolhido => (Some(t.texto), if t.escuro { 0 } else { 0xFFFFFF }),
-            Estilo::Primario => (Some(t.primaria), t.na_primaria),
-            Estilo::Desligado => (None, if t.escuro { 0x5C5C5C } else { 0xABABAB }),
-        };
-        if let Some(c) = fundo {
-            self.tela.redondo(a, h / 2.0, c);
-        }
-        if e == Estilo::Primario && passa {
-            self.tela.moldura_redonda(a.dentro(-3.0), h / 2.0 + 3.0, t.primaria, 1.5);
-        }
-        let mut tx = x + 18.0;
-        if let Some(i) = icone {
-            self.tela.icone_de(i, if texto.is_empty() { a.cx() } else { x + 23.0 }, a.cy(), 18.0, c, acao == Acao::Refazer);
-            tx = x + 38.0;
-        }
-        self.tela.escrever(texto, tx, a.cy(), f, 14.0, c, Lado::Esquerda);
-        if e != Estilo::Desligado {
-            self.area(a, acao, dica);
-        }
+        let w = if texto.is_empty() { h } else { self.tela.largura(texto, NORMAL, 14.0) + 24.0 + if icone.is_some() { lado_do_icone(h) + 8.0 } else { 0.0 } };
+        self.botao_em(r(x, y, w, h), texto, icone, e, acao, dica);
         w
     }
 
-    pub fn largura_botao(&self, texto: &str, icone: bool, forte: bool) -> f32 {
-        self.tela.largura(texto, if forte { FORTE } else { NORMAL }, 14.0) + if icone { 52.0 } else { 36.0 }
+    pub fn largura_botao(&self, texto: &str, icone: bool) -> f32 {
+        self.tela.largura(texto, NORMAL, 14.0) + if icone { 48.0 } else { 24.0 }
+    }
+
+    /// Botão que ocupa a área toda, com o texto no meio.
+    pub fn botao_em(&mut self, a: R, texto: &str, icone: Option<Icone>, e: Estilo, acao: Acao, dica: &'static str) {
+        let t = self.tela.tema;
+        let passa = e != Estilo::Desligado && self.passa(&a);
+        let c = match e {
+            Estilo::Escolhido | Estilo::Primario => {
+                self.tela.redondo(a, RAIO, if passa { mistura(t.primaria, t.cartao, 0.88) } else { t.primaria });
+                t.na_primaria
+            }
+            Estilo::Comum => {
+                self.tela.controle(a, if passa { t.alto } else { t.controle }, t.borda, t.borda_baixo, 1.0);
+                t.texto
+            }
+            Estilo::Simples | Estilo::Ligado => {
+                if passa || e == Estilo::Ligado {
+                    self.tela.redondo(a, RAIO, t.alto);
+                }
+                t.texto
+            }
+            Estilo::Desligado => {
+                if !texto.is_empty() {
+                    self.tela.contornado(a, RAIO, t.alto, t.linha, 1.0);
+                }
+                t.desligado
+            }
+        };
+        // Só o botão largo do pé das ferramentas tem a letra forte
+        let f = if e == Estilo::Primario && a.h > 34.0 { FORTE } else { NORMAL };
+        let k = icone.map_or(0.0, |_| lado_do_icone(a.h));
+        let vao = if icone.is_some() && !texto.is_empty() { 8.0 } else { 0.0 };
+        let texto = if texto.is_empty() { String::new() } else { self.tela.cabe(texto, f, 14.0, a.w - 16.0 - k - vao) };
+        let lt = if texto.is_empty() { 0.0 } else { self.tela.largura(&texto, f, 14.0) };
+        let x = a.cx() - (k + vao + lt) / 2.0;
+        if let Some(i) = icone {
+            self.tela.icone_de(i, x + k / 2.0, a.cy(), k, c, e == Estilo::Escolhido);
+        }
+        self.tela.escrever(&texto, x + k + vao, a.cy(), f, 14.0, c, Lado::Esquerda);
+        if e != Estilo::Desligado {
+            self.area(a, acao, dica);
+        }
+    }
+
+    /// Campo de digitar, com o que está escrito nele ou a dica.
+    pub fn caixa(&mut self, a: R, uso: Uso, valor: &str, dica: &str, errado: bool, lupa: bool) {
+        let t = self.tela.tema;
+        let aberto = self.uso.as_ref() == Some(&uso);
+        let baixo = if errado { t.erro } else if aberto { t.primaria } else { t.apagado };
+        self.tela.controle(a, t.controle, t.borda, baixo, if aberto || errado { 2.0 } else { 1.0 });
+        let c = r(a.x + 7.0, a.y + 4.0, a.w - 14.0 - if lupa { 24.0 } else { 0.0 }, a.h - 8.0);
+        if lupa {
+            self.tela.icone(Icone::Buscar, a.dir() - 18.0, a.cy(), 16.0, t.apagado);
+        }
+        self.area(a, Acao::Digitar(uso), "");
+        if aberto {
+            self.campo_em = Some((c, 14.0));
+        } else {
+            let (s, k) = if valor.is_empty() { (dica, t.apagado) } else { (valor, t.texto) };
+            let s = self.tela.cabe(s, NORMAL, 14.0, c.w - 6.0);
+            self.tela.escrever(&s, c.x + 3.0, a.cy(), NORMAL, 14.0, k, Lado::Esquerda);
+        }
+    }
+
+    /// Chave de ligar e desligar, com a ponta direita em [dir].
+    pub fn chave(&mut self, dir: f32, cy: f32, ligada: bool, pode: bool) {
+        let t = self.tela.tema;
+        let a = r(dir - 40.0, cy - 10.0, 40.0, 20.0);
+        let borda = if !pode { t.desligado } else if ligada { t.primaria } else { t.apagado };
+        self.tela.contornado(a, 10.0, if ligada { borda } else { t.cartao }, borda, 1.0);
+        let bola = if ligada { a.dir() - 16.0 } else { a.x + 4.0 };
+        self.tela.redondo(r(bola, cy - 6.0, 12.0, 12.0), 6.0, if ligada { t.na_primaria } else { borda });
     }
 
     /// Tudo que fica embaixo dos campos do FLTK.
     pub fn pintar(&mut self) {
         self.areas.clear();
         self.em_cima = false;
-        (self.campo_em, self.texto_em) = (None, None);
+        self.inteiro = true;
+        (self.campo_em, self.texto_em, self.trilho) = (None, None, None);
         let (w, h) = self.tamanho();
-        self.tela.cheio(r(0.0, 0.0, w + 1.0, h + 1.0), self.tela.tema.fundo);
+        let t = self.tela.tema;
+        self.tela.cheio(r(0.0, 0.0, w + 1.0, h + 1.0), t.fundo);
+        let c = self.conteudo();
+        self.tela.contornado(c, RAIO_GRANDE, t.camada, t.linha, 1.0);
+        let dentro = r(c.x + 1.0, c.y + 1.0, w - c.x - 1.0, h - c.y - 1.0);
         match self.lugar {
             Lugar::Recentes => self.pintar_recentes(),
-            Lugar::Sobre => self.pintar_sobre(),
-            Lugar::Ferramentas => self.pintar_ferramentas(),
+            Lugar::Configuracoes => {
+                self.cortar(dentro);
+                self.pintar_configuracoes();
+                self.soltar_corte();
+            }
+            Lugar::Ferramentas => {
+                self.cortar(dentro);
+                self.pintar_ferramentas();
+                self.soltar_corte();
+            }
             Lugar::Bancada(q) => self.pintar_bancada(q),
             Lugar::Documento(_) => self.pintar_documento(),
         }
@@ -140,9 +220,17 @@ impl App {
         self.base = self.areas.len();
     }
 
+    /// Uma superfície solta em cima da tela: menu, aviso ou dica.
+    fn solta(&mut self, a: R, raio: f32) {
+        let t = self.tela.tema;
+        self.flutuam.push(a);
+        self.tela.contornado(a, raio, t.menu, t.borda, 1.0);
+    }
+
     /// O que fica por cima de tudo: listas, perguntas e avisos.
     pub fn pintar_por_cima(&mut self) {
         self.areas.truncate(self.base);
+        self.flutuam.clear();
         self.em_cima = true;
         self.pintar_flutuantes();
         if self.lista.is_some() {
@@ -155,81 +243,161 @@ impl App {
             self.pintar_dialogo();
         }
         let (w, h) = self.tamanho();
+        if self.coberto() {
+            // Uma pergunta aberta não prende a janela
+            for (a, b) in self.botoes_da_janela(w) {
+                self.area(a, Acao::Janela(b), "");
+            }
+        }
+        let t = self.tela.tema;
         if let Some((m, _)) = self.aviso.clone() {
             // Nas ferramentas, o aviso não pode cobrir o botão principal
-            let w = if let Lugar::Bancada(_) = self.lugar { self.coluna_das_opcoes().0 + 40.0 } else { w };
-            let m = self.tela.cabe(&m, NORMAL, 14.0, w - 120.0);
-            let lw = self.tela.largura(&m, NORMAL, 14.0) + 44.0;
-            let t = self.tela.tema;
-            let a = r((w - lw) / 2.0, h - 76.0, lw, 44.0);
-            self.tela.redondo(a, 22.0, if t.escuro { 0xE6E6E6 } else { 0x262628 });
-            self.tela.escrever(&m, a.cx(), a.cy(), NORMAL, 14.0, if t.escuro { 0 } else { 0xFFFFFF }, Lado::Centro);
+            let (x, dir) = (self.largura_menu(), if let Lugar::Bancada(_) = self.lugar { self.coluna_das_opcoes().0 } else { w });
+            let m = self.tela.cabe(&m, NORMAL, 14.0, dir - x - 64.0);
+            let lw = self.tela.largura(&m, NORMAL, 14.0) + 32.0;
+            let a = r((x + dir - lw) / 2.0, h - 92.0, lw, 44.0);
+            self.solta(a, RAIO_GRANDE);
+            self.tela.escrever(&m, a.cx(), a.cy(), NORMAL, 14.0, t.texto, Lado::Centro);
         }
-        if let Some(a) = self.foco.and_then(|f| self.vivas().iter().filter(|a| a.acao != Acao::Nada).nth(f)).map(|a| a.r) {
-            let c = self.tela.tema.primaria;
-            self.tela.moldura_redonda(a.dentro(-2.0), (a.h / 2.0 + 2.0).min(24.0), c, 2.0);
+        if let Some(a) = self.foco.and_then(|f| self.focaveis().nth(f)).map(|a| a.r) {
+            self.tela.moldura_redonda(a.dentro(-2.0), RAIO + 2.0, t.texto, 2.0);
         }
         if let Some((d, a)) = self.dica() {
-            let lw = self.tela.largura(d, NORMAL, 12.0) + 20.0;
-            let b = r((a.cx() - lw / 2.0).clamp(4.0, w - lw - 4.0), if a.pe() + 34.0 > h { a.y - 32.0 } else { a.pe() + 6.0 }, lw, 26.0);
-            self.tela.redondo(b, 8.0, if self.tela.tema.escuro { 0xE6E6E6 } else { 0x262628 });
-            self.tela.escrever(d, b.cx(), b.cy(), NORMAL, 12.0, if self.tela.tema.escuro { 0 } else { 0xFFFFFF }, Lado::Centro);
+            let lw = self.tela.largura(d, NORMAL, 12.0) + 18.0;
+            let b = r((a.cx() - lw / 2.0).clamp(4.0, w - lw - 4.0), if a.pe() + 36.0 > h { a.y - 34.0 } else { a.pe() + 6.0 }, lw, 28.0);
+            self.solta(b, RAIO);
+            self.tela.escrever(d, b.cx(), b.cy(), NORMAL, 12.0, t.texto, Lado::Centro);
         }
         self.em_cima = false;
     }
 
+    /// As partes da janela que o Mica não atravessa, em pontos reais.
+    pub fn opacas(&self) -> Vec<[i32; 4]> {
+        std::iter::once(self.conteudo()).chain(self.flutuam.iter().copied()).map(|a| self.tela.px(a)).map(|(x, y, w, h)| [x, y, w, h]).collect()
+    }
+
     fn pintar_menu(&mut self, h: f32) {
-        let w = self.largura_menu() - 16.0;
-        // As listas roladas não podem aparecer atrás do menu
-        self.tela.cheio(r(0.0, 0.0, w + 16.0, h), self.tela.tema.fundo);
-        for (y, i, t, l) in [
-            (8.0, Icone::Relogio, "Recentes", Lugar::Recentes),
-            (56.0, Icone::Ferramentas, "Ferramentas", Lugar::Ferramentas),
-            (104.0, Icone::Converter, "Conversor", Lugar::Bancada(Qual::Converter)),
-            (h - 56.0, Icone::Info, "Sobre", Lugar::Sobre),
+        let w = self.largura_menu();
+        let t = self.tela.tema;
+        for (y, i, s, l) in [
+            (BARRA + 8.0, Icone::Relogio, "Recentes", Lugar::Recentes),
+            (BARRA + 48.0, Icone::Ferramentas, "Ferramentas", Lugar::Ferramentas),
+            (BARRA + 88.0, Icone::Converter, "Conversor", Lugar::Bancada(Qual::Converter)),
+            (h - 44.0, Icone::Configuracoes, "Configurações", Lugar::Configuracoes),
         ] {
-            let a = r(8.0, y, w, 44.0);
+            let a = r(4.0, y, w - 8.0, 36.0);
             let ativo = self.lugar == l || matches!((self.lugar, l), (Lugar::Bancada(q), Lugar::Ferramentas) if q != Qual::Converter);
-            let t0 = self.tela.tema;
             if ativo || self.passa(&a) {
-                self.tela.redondo(a, 22.0, t0.alto);
+                self.tela.redondo(a, RAIO, t.alto);
             }
-            let curto = w < 60.0;
-            self.tela.icone(i, if curto { a.cx() } else { 35.0 }, a.cy(), 20.0, t0.texto);
+            if ativo {
+                self.tela.redondo(r(a.x, a.cy() - 8.0, 3.0, 16.0), 1.5, t.primaria);
+            }
+            self.tela.icone_de(i, 24.0, a.cy(), 20.0, t.texto, ativo);
+            let curto = w < 100.0;
             if !curto {
-                self.tela.escrever(t, 60.0, a.cy(), if ativo { FORTE } else { NORMAL }, 15.0, t0.texto, Lado::Esquerda);
+                self.tela.escrever(s, 48.0, a.cy(), NORMAL, 14.0, t.texto, Lado::Esquerda);
             }
-            self.area(a, Acao::Ir(l), if curto { t } else { "" });
+            self.area(a, Acao::Ir(l), if curto { s } else { "" });
         }
+    }
+
+    /// Minimizar, maximizar e fechar, quando a barra de título é do programa.
+    fn botoes_da_janela(&self, w: f32) -> Vec<(R, Botao)> {
+        let l = [Botao::Minimizar, Botao::Maximizar, Botao::Fechar];
+        l.into_iter().enumerate().filter(|_| self.moldura).map(|(i, b)| (r(w - 46.0 * (3 - i) as f32, 0.0, 46.0, BARRA), b)).collect()
     }
 
     fn pintar_abas(&mut self, w: f32) {
         let t = self.tela.tema;
-        let x0 = self.largura_menu();
-        self.tela.cheio(r(x0, 0.0, w - x0, 42.0), t.fundo);
-        let nomes: Vec<(u64, String, bool)> = self.abas.iter().map(|a| (a.id, a.nome(), a.situacao.alterado)).collect();
-        let cada = ((w - x0 - 60.0) / nomes.len().max(1) as f32).clamp(56.0, 240.0);
-        let mut x = x0;
-        for (id, n, mudado) in nomes {
+        self.tela.programa(24.0, 20.0, 16.0);
+        let botoes = self.botoes_da_janela(w);
+        let n = self.abas.len();
+        // Ficam livres o botão de abrir, 40 para arrastar a janela e os botões dela
+        let espaco = w - 48.0 - 38.0 - 40.0 - 46.0 * botoes.len() as f32;
+        let quantas = n.min((espaco / 38.0) as usize).max(1);
+        let cada = (espaco / quantas as f32 - 2.0).min(246.0);
+        // Se nem todas cabem, a aba da frente continua à vista
+        let de = self.indice().map_or(0, |i| (i + 1).saturating_sub(quantas));
+        let l: Vec<_> = self.abas.iter().skip(de).take(quantas).map(|a| (a.id, a.nome(), a.situacao.alterado)).collect();
+        let mut x = 48.0;
+        let mut livres = Vec::new();
+        self.tela.recortar(r(0.0, 0.0, w, BARRA + 1.0));
+        for (id, nome, mudado) in l {
             let ativa = self.lugar == Lugar::Documento(id);
-            let f = if ativa { FORTE } else { NORMAL };
-            let n = if mudado { format!("• {n}") } else { n };
-            let n = self.tela.cabe(&n, f, 13.0, cada - 52.0);
-            let a = r(x, 4.0, self.tela.largura(&n, f, 13.0) + 52.0, 36.0);
-            if ativa || self.passa(&a) {
-                self.tela.redondo(a, 12.0, if ativa { t.cartao } else { t.alto });
+            let a = r(x, 6.0, cada, BARRA - 6.0);
+            let c = if ativa { t.texto } else { t.apagado };
+            if ativa {
+                self.tela.contornado(r(a.x, a.y, a.w, a.h + 20.0), RAIO_GRANDE, t.camada, t.linha, 1.0);
+            } else if self.passa(&a) {
+                self.tela.redondo(r(a.x, a.y, a.w, a.h - 3.0), RAIO, t.alto);
             }
-            self.tela.escrever(&n, a.x + 16.0, a.cy(), f, 13.0, if ativa { t.texto } else { t.apagado }, Lado::Esquerda);
+            let (i, ci) = icone_do_tipo(&extensao(&nome), t.escuro);
+            self.tela.icone(i, if cada < 60.0 { a.cx() } else { a.x + 18.0 }, a.cy(), 16.0, ci);
             self.area(a, Acao::Ir(Lugar::Documento(id)), "");
-            let b = r(a.dir() - 30.0, a.y + 6.0, 24.0, 24.0);
-            if self.passa(&b) {
-                self.tela.redondo(b, 12.0, t.linha);
+            livres.push(a);
+            let fecha = cada >= 90.0;
+            let cabe = cada - 34.0 - if fecha { 34.0 } else { 6.0 } - if mudado { 15.0 } else { 0.0 };
+            let mut fim = a.x + 34.0;
+            if cabe > 14.0 {
+                let s = self.tela.cabe(&nome, NORMAL, 12.0, cabe);
+                self.tela.escrever(&s, fim, a.cy(), NORMAL, 12.0, c, Lado::Esquerda);
+                fim += self.tela.largura(&s, NORMAL, 12.0);
             }
-            self.tela.icone(Icone::Fechar, b.cx(), b.cy(), 14.0, if ativa { t.texto } else { t.apagado });
-            self.area(b, Acao::FecharAba(id), "Fechar (Ctrl+W)");
-            x = a.dir() + 4.0;
+            if mudado {
+                // Numa aba muito estreita, o ponto fica no canto do ícone
+                let p = if cada < 60.0 { r(a.cx() + 5.0, a.cy() - 10.0, 7.0, 7.0) } else { r(fim + 7.0, a.cy() - 3.0, 7.0, 7.0) };
+                self.tela.redondo(p, 3.5, c);
+            }
+            if fecha {
+                let b = r(a.dir() - 32.0, a.cy() - 12.0, 28.0, 24.0);
+                if self.passa(&b) {
+                    self.tela.redondo(b, RAIO, t.linha);
+                }
+                self.tela.icone(Icone::Fechar, b.cx(), b.cy(), 12.0, c);
+                self.area(b, Acao::FecharAba(id), "Fechar (Ctrl+W)");
+            }
+            x += cada + 2.0;
         }
-        self.botao(x + 2.0, 4.0, 36.0, "", Some(Icone::Abrir), Estilo::Simples, Acao::Escolher, "Abrir arquivo (Ctrl+O)");
+        draw::pop_clip();
+        let b = r(x + 4.0, 7.0, 32.0, 28.0);
+        self.botao_em(b, "", Some(Icone::Abrir), Estilo::Simples, Acao::Escolher, "Abrir arquivo (Ctrl+O)");
+        livres.push(b);
+        let maior = self.janela.maximize_active();
+        let mut maximizar = [0; 4];
+        for (a, b) in botoes {
+            let (passa, i) = match b {
+                Botao::Minimizar => (self.passa(&a), Icone::Menos),
+                Botao::Maximizar => (self.no_maximizar, if maior { Icone::Restaurar } else { Icone::Maximizar }),
+                Botao::Fechar => (self.passa(&a), Icone::Fechar),
+            };
+            let mut c = t.texto;
+            if passa {
+                let vermelho = b == Botao::Fechar;
+                self.tela.cheio(a, if vermelho { 0xC42B1C } else { t.alto });
+                c = if vermelho { 0xFFFFFF } else { c };
+            }
+            self.tela.icone(i, a.cx(), a.cy(), if b == Botao::Maximizar { 12.0 } else { 14.0 }, c);
+            self.area(a, Acao::Janela(b), "");
+            if b == Botao::Maximizar {
+                let (x, y, w, h) = self.tela.px(a);
+                maximizar = [x, y, w, h];
+            } else {
+                livres.push(a);
+            }
+        }
+        if self.moldura {
+            let l = livres.into_iter().map(|a| self.tela.px(a)).map(|(x, y, w, h)| [x, y, w, h]).collect();
+            win::zonas(self.tela.p(BARRA), l, maximizar);
+        }
+    }
+
+    /// O título de uma tela e a linha embaixo dele.
+    pub fn titulo(&mut self, s: &str, sub: &str, x: f32, y: f32, largura: f32) {
+        let t = self.tela.tema;
+        self.tela.escrever(s, x, y + 42.0, FORTE, 28.0, t.texto, Lado::Esquerda);
+        let sub = self.tela.cabe(sub, NORMAL, 14.0, largura);
+        self.tela.escrever(&sub, x, y + 74.0, NORMAL, 14.0, t.apagado, Lado::Esquerda);
     }
 
     // ---------- Recentes ----------
@@ -237,38 +405,25 @@ impl App {
     fn pintar_recentes(&mut self) {
         let t = self.tela.tema;
         let (w, h) = self.tamanho();
-        let (x, dir) = (228.0, w - 52.0);
-        let largura = dir - x;
-        let mut y = 64.0 - self.rolagem;
-
+        let m = self.margem();
+        let (x, dir) = (self.largura_menu() + m, w - m);
         let total = self.recentes.len();
-        self.tela.escrever("Recentes", x - 2.0, y + 26.0, LEVE, 44.0, t.texto, Lado::Esquerda);
-        let sub = match total {
-            0 => "Os arquivos que você abrir aparecem aqui".to_string(),
-            1 => "1 arquivo recente".into(),
-            n => format!("{n} arquivos recentes"),
-        };
-        self.tela.escrever(&sub, x, y + 66.0, NORMAL, 15.0, t.apagado, Lado::Esquerda);
-        let lb = self.largura_botao("Abrir arquivo", true, true);
-        self.botao(dir - lb, y + 31.0, 44.0, "Abrir arquivo", Some(Icone::Pasta), Estilo::Primario, Acao::Escolher, "");
-        if total > 0 {
-            let lc = 280f32.min(dir - lb - 16.0 - x - 210.0);
-            if lc > 90.0 {
-                let a = r(dir - lb - 16.0 - lc, y + 31.0, lc, 44.0);
-                self.tela.contornado(a, 22.0, t.cartao, t.linha, 1.0);
-                self.tela.icone(Icone::Buscar, a.x + 26.0, a.cy(), 18.0, t.apagado);
-                let c = r(a.x + 44.0, a.y + 8.0, a.w - 62.0, 28.0);
-                self.area(a, Acao::Digitar(Uso::Recentes), "");
-                if self.uso == Some(Uso::Recentes) {
-                    self.campo_em = Some((c, 14.0));
-                } else {
-                    let (s, k) = if self.procurado.is_empty() { ("Pesquisar nos recentes", t.apagado) } else { (self.procurado.as_str(), t.texto) };
-                    let s = self.tela.cabe(s, NORMAL, 14.0, c.w);
-                    self.tela.escrever(&s, c.x + 3.0, a.cy(), NORMAL, 14.0, k, Lado::Esquerda);
-                }
-            }
+        self.titulo("Recentes", "", x, BARRA, 0.0);
+        let lb = self.largura_botao("Abrir arquivo", true);
+        self.botao(dir - lb, BARRA + 26.0, 32.0, "Abrir arquivo", Some(Icone::Pasta), Estilo::Primario, Acao::Escolher, "");
+        let mut y = BARRA + 68.0;
+        if total == 0 {
+            self.tela.escrever("Os arquivos que você abrir aparecem aqui.", x, y + 16.0, NORMAL, 14.0, t.texto, Lado::Esquerda);
+            let s = self.tela.cabe("Solte um arquivo na janela ou use Abrir arquivo: PDF, EPUB, XPS, Markdown, CSV, texto, imagens e mais.", NORMAL, 14.0, dir - x);
+            self.tela.escrever(&s, x, y + 40.0, NORMAL, 14.0, t.apagado, Lado::Esquerda);
+            self.altura = 0.0;
+            return;
         }
-        y += 99.0;
+        let lc = 280f32.min(dir - lb - 12.0 - x - 150.0);
+        if lc > 90.0 {
+            let valor = self.procurado.clone();
+            self.caixa(r(dir - lb - 12.0 - lc, BARRA + 26.0, lc, 32.0), Uso::Recentes, &valor, "Pesquisar nos recentes", false, true);
+        }
 
         // Filtros por tipo, só com os tipos que existem na lista
         let mut tipos: Vec<(usize, String)> = Vec::new();
@@ -281,25 +436,32 @@ impl App {
         // Os mais comuns primeiro
         tipos.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         if tipos.len() > 1 {
-            let mut cx = x;
+            let mut cx = x - 12.0;
             let nomes: Vec<Option<String>> = std::iter::once(None).chain(tipos.into_iter().map(|t| Some(t.1))).collect();
             for f in nomes {
-                let s = f.as_ref().map_or("Tudo".to_string(), |e| format!(".{e}"));
-                let lw = self.tela.largura(&s, NORMAL, 13.0) + 32.0;
-                if cx + lw > dir {
-                    cx = x;
-                    y += 44.0;
+                let s = f.as_ref().map_or("Tudo".to_string(), |e| e.to_uppercase());
+                let sim = self.filtro == f;
+                let letra = if sim { FORTE } else { NORMAL };
+                // A largura é a da letra forte, para nada andar quando a escolha muda
+                let lw = self.tela.largura(&s, FORTE, 14.0) + 24.0;
+                if cx + lw > dir + 12.0 {
+                    cx = x - 12.0;
+                    y += 36.0;
                 }
                 let a = r(cx, y, lw, 36.0);
-                let sim = self.filtro == f;
-                self.tela.redondo(a, 18.0, if sim { t.texto } else if self.passa(&a) { t.linha } else { t.alto });
-                let c = if !sim { t.texto } else if t.escuro { 0 } else { 0xFFFFFF };
-                self.tela.escrever(&s, a.cx(), a.cy(), NORMAL, 13.0, c, Lado::Centro);
+                if self.passa(&a) {
+                    self.tela.redondo(a, RAIO, t.alto);
+                }
+                self.tela.escrever(&s, a.cx(), a.cy(), letra, 14.0, if sim { t.texto } else { t.apagado }, Lado::Centro);
+                if sim {
+                    self.tela.redondo(r(a.cx() - 8.0, a.pe() - 5.0, 16.0, 3.0), 1.5, t.primaria);
+                }
                 self.area(a, Acao::Filtro(f), "");
-                cx += lw + 8.0;
+                cx += lw + 2.0;
             }
-            y += 52.0;
+            y += 36.0;
         }
+        y += 12.0;
 
         let procurado = nucleo::selecao::simples(&self.procurado);
         let l: Vec<_> = self
@@ -311,94 +473,152 @@ impl App {
             })
             .cloned()
             .collect();
+        let mesa = r(x - 12.0, y, dir - x + 24.0, h - y);
+        self.cortar(mesa);
+        y -= self.rolagem;
+        let coluna = |k: f32| mesa.x + mesa.w * k + 12.0;
         let mut grupo = "";
         for (k, i) in l.iter().enumerate() {
             let (g, hora) = dia(i.quando);
             if g != grupo {
                 if k > 0 {
-                    y += 12.0;
+                    y += 16.0;
                 }
-                self.tela.escrever(g, x, y + 14.0, FORTE, 14.0, t.texto, Lado::Esquerda);
-                y += 32.0;
+                self.tela.escrever(g, x, y + 10.0, FORTE, 14.0, t.texto, Lado::Esquerda);
+                y += 24.0;
+                if k == 0 {
+                    for (s, k) in [("Nome", 0.0), ("Pasta", 0.46), ("Aberto", 0.72)] {
+                        self.tela.escrever(s, coluna(k), y + 16.0, NORMAL, 12.0, t.apagado, Lado::Esquerda);
+                    }
+                    self.tela.escrever("Tamanho", dir, y + 16.0, NORMAL, 12.0, t.apagado, Lado::Direita);
+                    self.tela.linha(mesa.x, y + 31.0, mesa.w);
+                    y += 32.0;
+                }
                 grupo = g;
             }
-            let a = r(x, y, largura, 61.0);
-            y += 61.0;
-            if a.pe() < 42.0 || a.y > h {
+            let a = r(mesa.x, y, mesa.w, 40.0);
+            y += 40.0;
+            if a.pe() < mesa.y || a.y > h {
                 continue;
             }
             if self.passa(&a) {
-                self.tela.redondo(r(a.x - 12.0, a.y, a.w + 24.0, a.h), 16.0, t.alto);
+                self.tela.redondo(a, RAIO, t.alto);
             }
             let n = nome(&i.caminho);
-            let e = extensao(&n);
-            let b = r(x, a.y + 9.0, 34.0, 42.0);
-            self.tela.redondo(b, 9.0, cor_do_tipo(&e));
-            let rotulo: String = e.to_uppercase().chars().take(4).collect();
-            self.tela.escrever(&rotulo, b.cx(), b.cy(), FORTE, 10.0, 0xFFFFFF, Lado::Centro);
-            let s = self.tela.cabe(&n, NORMAL, 15.0, largura * 0.46 - 64.0);
-            self.tela.escrever(&s, x + 48.0, a.cy(), NORMAL, 15.0, t.texto, Lado::Esquerda);
-            let s = self.tela.cabe(&pasta(&i.caminho), NORMAL, 13.0, largura * 0.28 - 12.0);
-            self.tela.escrever(&s, x + largura * 0.46, a.cy(), NORMAL, 13.0, t.apagado, Lado::Esquerda);
-            self.tela.escrever(&hora, x + largura * 0.74, a.cy(), NORMAL, 13.0, t.apagado, Lado::Esquerda);
+            let (ic, c) = icone_do_tipo(&extensao(&n), t.escuro);
+            self.tela.icone(ic, x + 10.0, a.cy(), 20.0, c);
+            let s = self.tela.cabe(&n, NORMAL, 14.0, mesa.w * 0.46 - 56.0);
+            self.tela.escrever(&s, x + 32.0, a.cy(), NORMAL, 14.0, t.texto, Lado::Esquerda);
+            let s = self.tela.cabe(&pasta(&i.caminho), NORMAL, 14.0, mesa.w * 0.26 - 24.0);
+            self.tela.escrever(&s, coluna(0.46), a.cy(), NORMAL, 14.0, t.apagado, Lado::Esquerda);
+            let s = self.tela.cabe(&hora, NORMAL, 14.0, mesa.w * 0.14 - 8.0);
+            self.tela.escrever(&s, coluna(0.72), a.cy(), NORMAL, 14.0, t.apagado, Lado::Esquerda);
             if let Some(b) = self.tamanhos.get(&i.caminho) {
-                self.tela.escrever(&tamanho_legivel(*b), dir, a.cy(), NORMAL, 13.0, t.apagado, Lado::Direita);
-            }
-            if l.get(k + 1).is_some_and(|p| dia(p.quando).0 == g) {
-                self.tela.linha(x, a.pe(), largura);
+                self.tela.escrever(&tamanho_legivel(*b), dir, a.cy(), NORMAL, 14.0, t.apagado, Lado::Direita);
             }
             self.area(a, Acao::Abrir(i.caminho.clone()), "");
         }
-        if total == 0 {
-            y += 40.0;
-            self.tela.escrever("Solte um arquivo aqui ou use Abrir arquivo.", x, y, NORMAL, 15.0, t.texto, Lado::Esquerda);
-            self.tela.escrever("PDF, EPUB, XPS, Markdown, CSV, texto, imagens e mais.", x, y + 26.0, NORMAL, 14.0, t.apagado, Lado::Esquerda);
-        } else if l.is_empty() {
-            self.tela.escrever("Nenhum recente com esse nome.", x, y + 20.0, NORMAL, 15.0, t.texto, Lado::Esquerda);
+        if l.is_empty() {
+            self.tela.escrever("Nenhum recente com esse nome.", x, y + 16.0, NORMAL, 14.0, t.texto, Lado::Esquerda);
         }
-        self.altura = y + self.rolagem + 40.0;
+        self.soltar_corte();
+        self.altura = y + self.rolagem + 24.0;
     }
 
-    fn pintar_sobre(&mut self) {
+    // ---------- Configurações ----------
+
+    /// Cartão de uma configuração, com lugar para um controle de largura [k] na direita.
+    fn cartao(&mut self, a: (f32, f32, f32), icone: Option<Icone>, titulo: &str, sub: &str, k: f32) -> R {
         let t = self.tela.tema;
-        let (w, _) = self.tamanho();
-        let (x, largura) = (228.0, (w - 280.0).min(640.0));
-        let mut y = 64.0 - self.rolagem;
-        self.tela.escrever("Sobre", x - 2.0, y + 26.0, LEVE, 44.0, t.texto, Lado::Esquerda);
-        self.tela.escrever(concat!("Documentos para Windows ", env!("CARGO_PKG_VERSION")), x, y + 66.0, NORMAL, 15.0, t.apagado, Lado::Esquerda);
-        y += 104.0;
-        for s in [
-            "Lê e edita PDF e abre os arquivos que o Office e o AutoCAD não abrem. Funciona sem internet: nenhum arquivo sai do seu computador.",
-            "Copyright (C) 2026 Yago Roberto Reis Costa. Programa livre sob a licença GNU GPL versão 3 ou posterior, sem nenhuma garantia. \
-             Usa o MuPDF, da Artifex, e o decodificador heic, os dois sob a licença AGPL versão 3, e o FLTK.",
-        ] {
-            y += self.tela.paragrafo(s, x, y, largura, NORMAL, 15.0, t.texto, true) + 14.0;
+        let (x, y, w) = a;
+        let tx = if icone.is_some() { 52.0 } else { 72.0 };
+        let largura = w - tx - 16.0 - if k > 0.0 { k + 16.0 } else { 0.0 };
+        let ht = self.tela.paragrafo(sub, 0.0, 0.0, largura, NORMAL, 12.0, t.apagado, false);
+        let c = r(x, y, w, (ht + 44.0).max(68.0));
+        self.tela.contornado(c, RAIO, t.cartao, t.linha, 1.0);
+        match icone {
+            Some(i) => self.tela.icone(i, x + 26.0, c.cy(), 20.0, t.texto),
+            None => self.tela.programa(x + 36.0, c.cy(), 40.0),
         }
-        let k = self.botao(x, y + 10.0, 40.0, "Código-fonte e licença", None, Estilo::Primario, Acao::Site(REPOSITORIO), "");
-        if !self.recentes.is_empty() {
-            self.botao(x + k + 8.0, y + 10.0, 40.0, "Limpar recentes", None, Estilo::Simples, Acao::LimparRecentes, "");
+        let ty = c.cy() - (20.0 + ht) / 2.0;
+        self.tela.escrever(titulo, x + tx, ty + 10.0, NORMAL, 14.0, t.texto, Lado::Esquerda);
+        self.tela.paragrafo(sub, x + tx, ty + 20.0, largura, NORMAL, 12.0, t.apagado, true);
+        c
+    }
+
+    /// Cartão com uma chave. Sem [acao], ela não pode ser mudada.
+    fn cartao_de_chave(&mut self, a: (f32, f32, f32), icone: Icone, textos: (&str, &str), ligada: bool, acao: Option<Acao>) -> f32 {
+        let c = self.cartao(a, Some(icone), textos.0, textos.1, 130.0);
+        let t = self.tela.tema;
+        self.chave(c.dir() - 16.0, c.cy(), ligada, acao.is_some());
+        self.tela.escrever(if ligada { "Ativado" } else { "Desativado" }, c.dir() - 68.0, c.cy(), NORMAL, 14.0, if acao.is_some() { t.texto } else { t.apagado }, Lado::Direita);
+        if let Some(acao) = acao {
+            self.area(r(c.dir() - 146.0, c.cy() - 16.0, 134.0, 32.0), acao, "");
         }
-        y += 66.0;
-        if crate::janela::licencas().is_some() {
-            self.botao(x - 18.0, y, 40.0, "Licenças dos componentes", None, Estilo::Simples, Acao::Licencas, "");
-            y += 44.0;
+        c.pe() + 4.0
+    }
+
+    /// Cartão com um botão à direita.
+    fn cartao_de_botao(&mut self, a: (f32, f32, f32), icone: Icone, textos: (&str, &str), botao: Option<(&str, bool, Acao)>) -> f32 {
+        let k = botao.as_ref().map_or(0.0, |b| self.largura_botao(b.0, false));
+        let c = self.cartao(a, Some(icone), textos.0, textos.1, k);
+        if let Some((s, pode, acao)) = botao {
+            self.botao(c.dir() - 16.0 - k, c.cy() - 16.0, 32.0, s, None, if pode { Estilo::Comum } else { Estilo::Desligado }, acao, "");
         }
-        if let Some((esta, daqui)) = crate::win::no_abrir_com() {
-            y += 18.0;
-            self.tela.escrever("Abrir com", x, y + 8.0, FORTE, 15.0, t.texto, Lado::Esquerda);
+        c.pe() + 4.0
+    }
+
+    fn pintar_configuracoes(&mut self) {
+        let t = self.tela.tema;
+        let m = self.margem();
+        let x = self.largura_menu() + m;
+        let largura = (self.tamanho().0 - m - x).min(860.0);
+        let mut y = BARRA - self.rolagem;
+        self.titulo("Configurações", "", x, y, 0.0);
+        y += 60.0;
+        let grupo = |s: &mut App, nome: &str, y: f32| {
+            s.tela.escrever(nome, x, y + 34.0, FORTE, 14.0, t.texto, Lado::Esquerda);
+            y + 52.0
+        };
+
+        y = grupo(self, "Aparência", y);
+        let c = self.cartao((x, y, largura), Some(Icone::Lua), "Tema", "Vale para o programa todo. O modo noturno das páginas é à parte.", 180.0);
+        let b = r(c.dir() - 196.0, c.cy() - 16.0, 180.0, 32.0);
+        let passa = self.passa(&b);
+        self.tela.controle(b, if passa { t.alto } else { t.controle }, t.borda, t.borda_baixo, 1.0);
+        self.tela.escrever(nome_do_tema(self.pref.tema), b.x + 11.0, b.cy(), NORMAL, 14.0, t.texto, Lado::Esquerda);
+        self.tela.icone(Icone::Baixo, b.dir() - 18.0, b.cy(), 12.0, t.apagado);
+        self.area(b, Acao::EscolherTema, "");
+        y = c.pe() + 4.0;
+        let textos = ("Fundo Mica", if self.mica_pode { "O fundo da janela deixa passar a cor do papel de parede." } else { "Só no Windows 11." });
+        y = self.cartao_de_chave((x, y, largura), Icone::Camadas, textos, self.mica_pode && self.quer_mica(), self.mica_pode.then_some(Acao::Mica));
+        if self.tons.is_some() {
+            let textos = ("Cor de destaque do Windows", "Desativada, o programa usa a framboesa do ícone.");
+            y = self.cartao_de_chave((x, y, largura), Icone::Cores, textos, self.pref.destaque, Some(Acao::Destaque));
+        }
+
+        y = grupo(self, "Arquivos", y - 4.0);
+        if let Some((esta, daqui)) = win::no_abrir_com() {
             let s = match (esta, daqui) {
                 (false, _) => "Acrescenta o Documentos à lista do \"Abrir com\" do Windows. Os programas padrão não mudam.",
                 (true, true) => "O Documentos está na lista do \"Abrir com\".",
                 _ => "O \"Abrir com\" aponta para outra pasta. Acrescente de novo para usar esta cópia.",
             };
-            y += 24.0;
-            y += self.tela.paragrafo(s, x, y, largura, NORMAL, 14.0, t.apagado, true) + 10.0;
-            let k = if daqui { 0.0 } else { self.botao(x, y, 40.0, "Acrescentar", None, Estilo::Primario, Acao::AbrirCom(true), "") + 8.0 };
-            if esta {
-                self.botao(x + k, y, 40.0, "Tirar", None, Estilo::Simples, Acao::AbrirCom(false), "");
-            }
+            let botao = if daqui { ("Tirar", true, Acao::AbrirCom(false)) } else { ("Acrescentar", true, Acao::AbrirCom(true)) };
+            y = self.cartao_de_botao((x, y, largura), Icone::Fora, ("Abrir com", s), Some(botao));
         }
-        self.altura = y + self.rolagem + 80.0;
+        let textos = ("Lista de recentes", "Tira todos os arquivos da lista. Os arquivos continuam no computador.");
+        y = self.cartao_de_botao((x, y, largura), Icone::Relogio, textos, Some(("Limpar recentes", !self.recentes.is_empty(), Acao::LimparRecentes)));
+
+        y = grupo(self, "Sobre", y - 4.0);
+        let s = "Lê e edita PDF e abre os arquivos que o Office e o AutoCAD não abrem. Funciona sem internet: nenhum arquivo sai do seu computador.";
+        y = self.cartao((x, y, largura), None, concat!("Documentos para Windows ", env!("CARGO_PKG_VERSION")), s, 0.0).pe() + 4.0;
+        let textos = ("Código-fonte e licença", "Programa livre sob a GNU GPL versão 3 ou posterior, sem nenhuma garantia.");
+        y = self.cartao_de_botao((x, y, largura), Icone::Codigo, textos, Some(("Abrir no navegador", true, Acao::Site(REPOSITORIO))));
+        let textos = ("Licenças dos componentes", "MuPDF, da Artifex, e o decodificador heic, sob a AGPL versão 3, o FLTK e os ícones Fluent, da Microsoft.");
+        y = self.cartao_de_botao((x, y, largura), Icone::Licenca, textos, crate::janela::licencas().map(|_| ("Ver licenças", true, Acao::Licencas)));
+        self.tela.escrever("Copyright (C) 2026 Yago Roberto Reis Costa", x, y + 20.0, NORMAL, 12.0, t.apagado, Lado::Esquerda);
+        self.altura = y + self.rolagem + 52.0;
     }
 
     // ---------- Documento ----------
@@ -408,22 +628,25 @@ impl App {
         let (fase, pdf) = (self.abas[i].fase.clone(), self.abas[i].pdf);
         let t = self.tela.tema;
         let m = self.mesa();
-        if matches!(fase, Fase::Pronta | Fase::Texto) {
-            self.pintar_barra(i, &fase, pdf);
-        }
         match fase {
-            Fase::Pronta => self.pintar_paginas(i),
+            Fase::Pronta => {
+                self.pintar_paginas(i);
+                if self.tem_opcoes() {
+                    self.pintar_opcoes_da_ferramenta(i, r(m.x, m.y - 44.0, m.w, 44.0));
+                }
+            }
             Fase::Texto => {
-                self.tela.redondo(m, 26.0, t.cartao);
-                let alto = if self.abas[i].busca.aberta { 60.0 } else { 14.0 };
-                self.texto_em = Some(r(m.x + 14.0, m.y + alto, m.w - 28.0, m.h - alto - 14.0));
+                self.tela.cheio(m, t.cartao);
+                let alto = if self.abas[i].busca.aberta { 60.0 } else { 8.0 };
+                self.texto_em = Some(r(m.x + 8.0, m.y + alto, m.w - 8.0, m.h - alto));
             }
             _ => {
-                let m = r(m.x, 44.0, m.w, m.pe() - 44.0);
-                self.tela.redondo(m, 26.0, t.mesa);
-                self.pintar_situacao(i, &fase, m);
+                let m = r(m.x, BARRA + 1.0, m.w, m.pe() + STATUS - BARRA - 1.0);
+                return self.pintar_situacao(i, &fase, m);
             }
         }
+        self.pintar_barra(i, &fase, pdf);
+        self.pintar_status(i, &fase);
         if self.abas[i].busca.aberta {
             self.pintar_busca(i, m);
         }
@@ -435,98 +658,217 @@ impl App {
         let id = self.abas[i].id;
         let n = self.abas[i].nome();
         let (titulo, texto) = match fase {
-            Fase::Abrindo => return self.tela.escrever("Abrindo…", m.cx(), m.cy(), NORMAL, 15.0, t.apagado, Lado::Centro),
+            Fase::Abrindo => return self.tela.escrever("Abrindo…", m.cx(), m.cy(), NORMAL, 14.0, t.apagado, Lado::Centro),
             Fase::Senha { errada: false } => ("Este arquivo tem senha", format!("Digite a senha de {n}.")),
             Fase::Senha { errada: true } => ("A senha não serviu", "Confira maiúsculas e minúsculas e digite de novo.".into()),
             Fase::Externo => ("Este arquivo é de outro programa", format!("{n} abre melhor no programa dele, como o Office ou o AutoCAD.")),
             Fase::Erro(e) => ("Não foi possível abrir", e.clone()),
             _ => return,
         };
-        let w = 440f32.min(m.w - 32.0);
-        let ht = self.tela.paragrafo(&texto, 0.0, 0.0, w - 56.0, NORMAL, 14.0, t.apagado, false);
+        let w = 448f32.min(m.w - 32.0);
+        let ht = self.tela.paragrafo(&texto, 0.0, 0.0, w - 48.0, NORMAL, 14.0, t.texto, false);
         let senha = matches!(fase, Fase::Senha { .. });
-        let h = 62.0 + ht + if senha { 60.0 } else { 0.0 } + 78.0;
+        let h = 64.0 + ht + if senha { 44.0 } else { 0.0 } + 80.0;
         let a = r(m.cx() - w / 2.0, (m.cy() - h / 2.0).max(m.y), w, h);
-        self.tela.redondo(a, 26.0, t.cartao);
-        self.tela.escrever(titulo, a.x + 28.0, a.y + 36.0, FORTE, 18.0, t.texto, Lado::Esquerda);
-        self.tela.paragrafo(&texto, a.x + 28.0, a.y + 58.0, w - 56.0, NORMAL, 14.0, t.apagado, true);
-        let y = a.pe() - 60.0;
+        self.tela.contornado(a, RAIO_GRANDE, t.cartao, t.linha, 1.0);
+        self.tela.escrever(titulo, a.x + 24.0, a.y + 38.0, FORTE, 20.0, t.texto, Lado::Esquerda);
+        self.tela.paragrafo(&texto, a.x + 24.0, a.y + 64.0, w - 48.0, NORMAL, 14.0, t.texto, true);
+        let y = a.pe() - 56.0;
         if senha {
-            let c = r(a.x + 28.0, y - 58.0, w - 56.0, 42.0);
-            self.tela.contornado(c, 12.0, t.cartao, t.primaria, 1.5);
-            self.area(c, Acao::Digitar(Uso::Senha(id)), "");
-            if self.uso == Some(Uso::Senha(id)) {
-                self.campo_em = Some((c.dentro(8.0), 15.0));
-            }
+            self.caixa(r(a.x + 24.0, y - 56.0, w - 48.0, 32.0), Uso::Senha(id), "", "Senha", matches!(fase, Fase::Senha { errada: true }), false);
         }
         let (rotulo, acao) = if senha { ("Abrir", Acao::Confirmar) } else { ("Abrir no programa padrão", Acao::AbrirFora) };
-        let lw = self.largura_botao(rotulo, false, true);
-        self.botao(a.dir() - 28.0 - lw, y, 40.0, rotulo, None, Estilo::Primario, acao, "");
-        let lf = self.largura_botao("Fechar", false, false);
-        self.botao(a.dir() - 36.0 - lw - lf, y, 40.0, "Fechar", None, Estilo::Simples, Acao::FecharAba(id), "");
+        let metade = (w - 56.0) / 2.0;
+        self.botao_em(r(a.x + 24.0, y, metade, 32.0), rotulo, None, Estilo::Primario, acao, "");
+        self.botao_em(r(a.x + 32.0 + metade, y, metade, 32.0), "Fechar", None, Estilo::Comum, Acao::FecharAba(id), "");
     }
 
+    /// Um traço em pé entre dois grupos de botões. Devolve onde o próximo começa.
+    fn divisa(&mut self, x: f32, cy: f32) -> f32 {
+        self.tela.cheio(r(x + 6.0, cy - 10.0, 1.0, 20.0), self.tela.tema.borda);
+        x + 13.0
+    }
+
+    /// A barra de comandos do documento.
     fn pintar_barra(&mut self, i: usize, fase: &Fase, pdf: bool) {
-        let t = self.tela.tema;
-        let (w, _) = self.tamanho();
-        let b = r(60.0, 44.0, w - 72.0, 52.0);
-        self.tela.redondo(b, 26.0, t.cartao);
-        let y = b.y + 6.0;
+        let w = self.tamanho().0;
+        let y = BARRA + 6.0;
+        let cy = y + 18.0;
         let s = self.abas[i].situacao;
-        let curta = w < 1040.0;
-        let mut x = b.x + 10.0;
         let pronta = *fase == Fase::Pronta;
+        // Sem largura, as ferramentas ficam só com o ícone
+        let curta = w < 960.0;
+        let mut x = self.largura_menu() + 12.0;
+        if pronta {
+            let e = if self.pref.painel == 'm' { Estilo::Ligado } else { Estilo::Simples };
+            x += self.botao(x, y, 36.0, "", Some(Icone::Painel), e, Acao::Painel('m'), "Miniaturas") + 4.0;
+        }
         if pronta && pdf {
+            x = self.divisa(x - 4.0, cy);
             for (ic, texto, acao) in FERRAMENTAS {
                 let sim = match acao {
                     Acao::Usar(f) => self.abas[i].ferramenta == Some(f),
                     _ => self.abas[i].posta.is_some(),
                 };
                 let e = if sim { Estilo::Escolhido } else { Estilo::Simples };
-                x += self.botao(x, y, 40.0, if curta { "" } else { texto }, Some(ic), e, acao, if curta { texto } else { "" }) + 2.0;
+                x += self.botao(x, y, 36.0, if curta { "" } else { texto }, Some(ic), e, acao, if curta { texto } else { "" }) + 4.0;
             }
-            self.tela.cheio(r(x + 6.0, y + 8.0, 1.0, 24.0), t.linha);
-            x += 14.0;
-            for (ic, pode, acao, d) in [
-                (Icone::Desfazer, s.pode_desfazer, Acao::Desfazer, "Desfazer (Ctrl+Z)"),
-                (Icone::Desfazer, s.pode_refazer, Acao::Refazer, "Refazer (Ctrl+Y)"),
-            ] {
-                x += self.botao(x, y, 40.0, "", Some(ic), if pode { Estilo::Simples } else { Estilo::Desligado }, acao, d);
+            x = self.divisa(x - 4.0, cy);
+            for (ic, pode, acao, d) in
+                [(Icone::Desfazer, s.pode_desfazer, Acao::Desfazer, "Desfazer (Ctrl+Z)"), (Icone::Refazer, s.pode_refazer, Acao::Refazer, "Refazer (Ctrl+Y)")]
+            {
+                x += self.botao(x, y, 36.0, "", Some(ic), if pode { Estilo::Simples } else { Estilo::Desligado }, acao, d) + 4.0;
             }
         }
-        let mut dir = b.dir() - 10.0;
+        let mut dir = w - 12.0;
         if pronta && pdf {
-            dir -= self.largura_botao("Salvar", false, true);
+            dir -= self.largura_botao("Salvar", true);
             // Sem mudanças o botão fica apagado, mas Salvar como continua no menu
             let e = if s.alterado { Estilo::Primario } else { Estilo::Desligado };
-            self.botao(dir, y, 40.0, "Salvar", None, e, Acao::Salvar, "Salvar por cima do arquivo (Ctrl+S)");
+            self.botao(dir, y + 2.0, 32.0, "Salvar", Some(Icone::Salvar), e, Acao::Salvar, "Salvar por cima do arquivo (Ctrl+S)");
             dir -= 6.0;
         }
-        if pronta || *fase == Fase::Texto {
-            let zoom = if pronta { (self.abas[i].zoom * 100.0).round() as i32 } else { self.zoom_do_texto() };
-            for (ic, acao, d) in
-                [(Icone::Mais, Acao::Mais, "Mais opções"), (Icone::Buscar, Acao::Buscar, "Pesquisar (Ctrl+F)"), (Icone::Abrir, Acao::Zoom(1.25), "Aumentar (Ctrl++)")]
-            {
-                dir -= 40.0;
-                self.botao(dir, y, 40.0, "", Some(ic), Estilo::Simples, acao, d);
-            }
-            let a = r(dir - 52.0, y, 52.0, 40.0);
-            if self.passa(&a) {
-                self.tela.redondo(a, 20.0, t.alto);
-            }
-            self.tela.escrever(&format!("{zoom}%"), a.cx(), a.cy(), NORMAL, 14.0, t.texto, Lado::Centro);
-            self.area(a, Acao::Zoom(0.0), "Tamanho real (Ctrl+0)");
-            self.botao(a.x - 40.0, y, 40.0, "", Some(Icone::Menos), Estilo::Simples, Acao::Zoom(0.8), "Diminuir (Ctrl+-)");
+        let mais = if self.lista.is_some() { Estilo::Ligado } else { Estilo::Simples };
+        for (ic, e, acao, d) in [
+            (Icone::Mais, mais, Acao::Mais, "Mais opções"),
+            (Icone::Imprimir, Estilo::Simples, Acao::Imprimir, "Imprimir (Ctrl+P)"),
+            (Icone::Buscar, Estilo::Simples, Acao::Buscar, "Pesquisar (Ctrl+F)"),
+        ] {
+            dir -= 36.0;
+            self.botao(dir, y, 36.0, "", Some(ic), e, acao, d);
+            dir -= 4.0;
         }
+        let x = self.largura_menu();
+        self.tela.linha(x + 1.0, BARRA + 47.0, w - x);
+    }
+
+    /// A linha com as opções da ferramenta ligada ou da assinatura solta na página.
+    fn pintar_opcoes_da_ferramenta(&mut self, i: usize, a: R) {
+        let t = self.tela.tema;
+        self.tela.linha(a.x, a.pe() - 1.0, a.w);
+        let n = self.abas[i].tarjas.len();
+        let (texto, cores, tamanho, botao) = match self.abas[i].ferramenta {
+            Some(Ferramenta::Marcar) => ("Arraste sobre o texto".to_string(), Some(0), None, None),
+            Some(Ferramenta::Caneta) => {
+                let e = format!("{:.1}", self.espessura).replace('.', ",");
+                ("Desenhe na página".into(), Some(1), Some(("Espessura", e, Acao::Espessura(-0.5), Acao::Espessura(0.5))), None)
+            }
+            Some(Ferramenta::Texto) => {
+                let e = format!("{}", self.letra);
+                ("Clique onde escrever".into(), Some(2), Some(("Tamanho", e, Acao::Letra(-1.0), Acao::Letra(1.0))), None)
+            }
+            Some(Ferramenta::Tarjar) => {
+                let s = match n {
+                    0 => "Arraste sobre o que esconder".to_string(),
+                    1 => "1 trecho. O texto embaixo será apagado de vez.".into(),
+                    n => format!("{n} trechos. O texto embaixo será apagado de vez."),
+                };
+                (s, None, None, (n > 0).then_some(("Criar PDF tarjado", Acao::Tarjar)))
+            }
+            None => ("Arraste a assinatura até o lugar".into(), None, None, Some(("Fixar", Acao::FixarAssinatura))),
+        };
+        let mut x = a.x + 16.0;
+        if let Some(k) = cores {
+            self.tela.escrever("Cor", x, a.cy(), NORMAL, 14.0, t.texto, Lado::Esquerda);
+            x += self.tela.largura("Cor", NORMAL, 14.0) + 12.0;
+            for (n, (nome, c)) in CORES.iter().enumerate() {
+                let b = r(x, a.cy() - 16.0, 32.0, 32.0);
+                let sim = self.cores[k] == n;
+                if sim || self.passa(&b) {
+                    self.tela.redondo(b, RAIO, t.alto);
+                }
+                let q = b.dentro(6.0);
+                if sim {
+                    self.tela.redondo(q.dentro(-4.0), 14.0, t.texto);
+                    self.tela.redondo(q.dentro(-2.0), 12.0, t.camada);
+                    self.tela.redondo(q, 10.0, *c);
+                } else {
+                    self.tela.contornado(q, 10.0, *c, 0x8A8A8A, 1.0);
+                }
+                self.area(b, Acao::PorCor(n), nome);
+                x += 36.0;
+            }
+            x += 8.0;
+        }
+        if let Some((nome, valor, menos, mais)) = tamanho {
+            self.tela.escrever(nome, x, a.cy(), NORMAL, 14.0, t.texto, Lado::Esquerda);
+            x += self.tela.largura(nome, NORMAL, 14.0) + 8.0;
+            self.botao(x, a.cy() - 16.0, 32.0, "", Some(Icone::Menos), Estilo::Simples, menos, "Diminuir");
+            self.tela.escrever(&valor, x + 50.0, a.cy(), NORMAL, 14.0, t.texto, Lado::Centro);
+            self.botao(x + 68.0, a.cy() - 16.0, 32.0, "", Some(Icone::Abrir), Estilo::Simples, mais, "Aumentar");
+            x += 112.0;
+        }
+        let mut dir = a.dir() - 12.0;
+        if let Some((s, acao)) = botao {
+            dir -= self.largura_botao(s, false);
+            self.botao(dir, a.cy() - 16.0, 32.0, s, None, Estilo::Primario, acao, "");
+            dir -= 12.0;
+        }
+        if dir - x > 40.0 {
+            let s = self.tela.cabe(&texto, NORMAL, 14.0, dir - x);
+            self.tela.escrever(&s, x, a.cy(), NORMAL, 14.0, t.apagado, Lado::Esquerda);
+        }
+    }
+
+    /// Página, página inteira e zoom, no pé da janela.
+    fn pintar_status(&mut self, i: usize, fase: &Fase) {
+        let t = self.tela.tema;
+        let (w, h) = self.tamanho();
+        let x = self.largura_menu();
+        let a = r(x + 1.0, h - STATUS, w - x - 1.0, STATUS);
+        self.tela.cheio(a, t.camada);
+        self.tela.linha(a.x, a.y, a.w);
+        let cy = a.cy();
+        let pronta = *fase == Fase::Pronta;
+        let zoom = if pronta { (self.abas[i].zoom * 100.0).round() as i32 } else { self.zoom_do_texto() };
+        // Um botão só com texto, na letra pequena da barra
+        let escrito = |s: &mut App, a: R, texto: &str, acao: Acao, dica: &'static str| {
+            if s.passa(&a) {
+                s.tela.redondo(a, RAIO, t.alto);
+            }
+            s.tela.escrever(texto, a.cx(), a.cy(), NORMAL, 12.0, t.apagado, Lado::Centro);
+            s.area(a, acao, dica);
+        };
+        let mini = |s: &mut App, x: f32, i: Icone, acao: Acao, dica: &'static str| {
+            let b = r(x, cy - 12.0, 28.0, 24.0);
+            if s.passa(&b) {
+                s.tela.redondo(b, RAIO, t.alto);
+            }
+            s.tela.icone(i, b.cx(), b.cy(), 16.0, t.apagado);
+            s.area(b, acao, dica);
+        };
+        let b = r(w - 60.0, cy - 12.0, 52.0, 24.0);
+        escrito(self, b, &format!("{zoom}%"), Acao::Zoom(0.0), "Tamanho real (Ctrl+0)");
+        mini(self, b.x - 32.0, Icone::Abrir, Acao::Zoom(1.25), "Aumentar (Ctrl++)");
+        if !pronta {
+            return mini(self, b.x - 64.0, Icone::Menos, Acao::Zoom(0.8), "Diminuir (Ctrl+-)");
+        }
+        let trilho = r(b.x - 36.0 - 120.0, cy - 2.0, 120.0, 4.0);
+        let px = trilho.x + trilho.w * do_zoom(self.abas[i].zoom);
+        self.tela.redondo(trilho, 2.0, if t.escuro { 0x8A8A8A } else { 0x9A9A9A });
+        self.tela.redondo(r(trilho.x, trilho.y, (px - trilho.x).max(4.0), 4.0), 2.0, t.primaria);
+        self.tela.contornado(r(px - 8.0, cy - 8.0, 16.0, 16.0), 8.0, t.cartao, t.borda_baixo, 1.0);
+        let k = if self.passa(&r(px - 8.0, cy - 8.0, 16.0, 16.0)) { 5.0 } else { 4.0 };
+        self.tela.redondo(r(px - k, cy - k, 2.0 * k, 2.0 * k), k, t.primaria);
+        self.trilho = Some(trilho);
+        self.area(r(trilho.x - 8.0, cy - 12.0, trilho.w + 16.0, 24.0), Acao::Nada, "Zoom");
+        mini(self, trilho.x - 40.0, Icone::Menos, Acao::Zoom(0.8), "Diminuir (Ctrl+-)");
+        mini(self, trilho.x - 72.0, Icone::Inteira, Acao::Ajustar { inteira: true }, "Página inteira");
+
+        let (v, duas) = (self.vista(), self.pref.duas);
+        let q = &self.abas[i];
+        let s = format!("Página {} de {}", q.atual(&v, duas) + 1, q.tamanhos.len());
+        let lw = self.tela.largura(&s, NORMAL, 12.0) + 16.0;
+        escrito(self, r(a.x + 4.0, cy - 12.0, lw, 24.0), &s, Acao::IrPara, "Ir para página (Ctrl+G)");
     }
 
     fn pintar_paginas(&mut self, i: usize) {
         let (m, v, duas, noturno) = (self.mesa(), self.vista(), self.pref.duas, self.pref.noturno);
         // No modo noturno, o que fica em volta das páginas escurece junto, mesmo no tema claro
-        let t = if noturno { ESCURO } else { self.tela.tema };
+        let t = if noturno { crate::tela::Tema { primaria: self.tela.tema.primaria, ..ESCURO } } else { self.tela.tema };
         let andamento = self.em_andamento();
         let (caneta, espessura, letra) = (CORES[self.cores[1]].1, self.espessura, self.letra);
-        self.tela.redondo(m, 26.0, t.mesa);
+        self.tela.cheio(v, t.mesa);
 
         self.tela.recortar(v);
         let papel = if noturno { 0x181818 } else { 0xFFFFFF };
@@ -620,35 +962,35 @@ impl App {
         draw::pop_clip();
 
         if let Some(b) = self.barra_de_rolagem() {
-            let c = if self.mouse.0 > v.dir() - 16.0 { t.apagado } else { t.linha };
-            self.tela.redondo(b, 4.0, if t.escuro { t.apagado } else if c == t.linha { 0xBDBDC0 } else { c });
+            // Fina, até o mouse chegar perto
+            let perto = self.mouse.0 > v.dir() - 16.0 && v.tem(self.mouse.0, self.mouse.1);
+            let b = if perto { b } else { r(b.x + 4.0, b.y, 3.0, b.h) };
+            self.tela.redondo(b, b.w / 2.0, if t.escuro { 0x9A9A9A } else { 0x858585 });
         }
         if self.largura_painel() > 0.0 {
-            self.tela.recortar(r(m.x, m.y, m.w - v.w, m.h));
-            self.pintar_painel(i, m, atual);
+            let p = r(m.x, m.y, v.x - m.x, m.h);
+            self.tela.recortar(p);
+            self.pintar_painel(i, p, atual);
             draw::pop_clip();
+            self.tela.cheio(r(p.dir() - 1.0, p.y, 1.0, p.h), self.tela.tema.linha);
         }
-        self.tela.aparar(m, 26.0, self.tela.tema.fundo);
     }
 
     fn pintar_painel(&mut self, i: usize, m: R, atual: usize) {
-        let t = if self.pref.noturno { ESCURO } else { self.tela.tema };
+        let t = self.tela.tema;
         if self.pref.painel == 'm' {
             for p in self.abas[i].minis_visiveis(&m) {
                 let a = &mut self.abas[i];
                 let (y, h) = a.mini(p);
-                let q = r(m.x + 22.0, m.y + y - a.rolagem_painel, LARGURA_MINI, h);
+                let q = r(m.x + (m.w - LARGURA_MINI) / 2.0, m.y + y - a.rolagem_painel, LARGURA_MINI, h);
                 let sim = p == atual;
-                if sim {
-                    self.tela.redondo(q.dentro(-3.0), 9.0, t.primaria);
-                }
+                self.tela.redondo(q.dentro(if sim { -2.0 } else { -1.0 }), 3.0, if sim { t.primaria } else { t.borda });
                 self.tela.cheio(q, if self.pref.noturno { 0x181818 } else { 0xFFFFFF });
                 if let Some(d) = a.minis.get_mut(&p) {
                     self.tela.imagem(&mut d.imagem, q);
                 }
-                self.tela.aparar(q, 6.0, if sim { t.primaria } else { t.mesa });
                 let (f, c) = if sim { (FORTE, t.texto) } else { (NORMAL, t.apagado) };
-                self.tela.escrever(&(p + 1).to_string(), q.cx(), q.pe() + 15.0, f, 12.0, c, Lado::Centro);
+                self.tela.escrever(&(p + 1).to_string(), q.cx(), q.pe() + 14.0, f, 12.0, c, Lado::Centro);
                 self.area(cortado(q, &m), Acao::Pagina(p), "");
             }
             return;
@@ -657,17 +999,19 @@ impl App {
         // O último item que começa antes da página atual é onde a leitura está
         let onde = itens.iter().rposition(|s| s.1.is_some_and(|p| p <= atual));
         for (n, (titulo, pagina, nivel)) in itens.into_iter().enumerate() {
-            let a = r(m.x + 10.0, m.y + 16.0 + n as f32 * 32.0 - self.abas[i].rolagem_painel, 232.0, 32.0);
+            let a = r(m.x + 4.0, m.y + 8.0 + n as f32 * 32.0 - self.abas[i].rolagem_painel, m.w - 9.0, 30.0);
             if !a.cruza(&m) {
                 continue;
             }
             if self.passa(&a) || onde == Some(n) {
-                self.tela.redondo(a, 12.0, t.alto);
+                self.tela.redondo(a, RAIO, t.alto);
+            }
+            if onde == Some(n) {
+                self.tela.redondo(r(a.x, a.cy() - 8.0, 3.0, 16.0), 1.5, t.primaria);
             }
             let dx = 12.0 + nivel.min(6) as f32 * 14.0;
-            let f = if onde == Some(n) { FORTE } else { NORMAL };
-            let s = self.tela.cabe(&titulo, f, 13.0, a.w - dx - 10.0);
-            self.tela.escrever(&s, a.x + dx, a.cy(), f, 13.0, t.texto, Lado::Esquerda);
+            let s = self.tela.cabe(&titulo, NORMAL, 14.0, a.w - dx - 8.0);
+            self.tela.escrever(&s, a.x + dx, a.cy(), NORMAL, 14.0, t.texto, Lado::Esquerda);
             if let Some(p) = pagina {
                 self.area(cortado(a, &m), Acao::Pagina(p), "");
             }
@@ -677,10 +1021,9 @@ impl App {
     fn pintar_busca(&mut self, i: usize, m: R) {
         let t = self.tela.tema;
         let w = 440f32.min(m.w - 32.0);
-        let a = r(m.dir() - w - 20.0, m.y + 10.0, w, 44.0);
-        self.tela.contornado(a, 22.0, t.cartao, t.linha, 1.0);
+        let a = r(m.dir() - w - 20.0, m.y + 8.0, w, 48.0);
+        self.tela.contornado(a, RAIO_GRANDE, t.menu, t.borda, 1.0);
         self.area(a, Acao::Nada, "");
-        self.tela.icone(Icone::Buscar, a.x + 24.0, a.cy(), 18.0, t.apagado);
         let b = &self.abas[i].busca;
         let conta = if b.texto.trim().is_empty() {
             String::new()
@@ -694,121 +1037,37 @@ impl App {
             "Nada".into()
         };
         let texto = b.texto.clone();
-        let c = r(a.x + 42.0, a.y + 8.0, a.w - 42.0 - 120.0 - 84.0, 28.0);
-        self.area(c, Acao::Digitar(Uso::Busca), "");
-        if self.uso == Some(Uso::Busca) {
-            self.campo_em = Some((c, 14.0));
-        } else {
-            let s = self.tela.cabe(&texto, NORMAL, 14.0, c.w);
-            self.tela.escrever(&s, c.x + 3.0, a.cy(), NORMAL, 14.0, t.texto, Lado::Esquerda);
-        }
-        self.tela.escrever(&conta, a.dir() - 126.0, a.cy(), NORMAL, 13.0, t.apagado, Lado::Direita);
-        let mut x = a.dir() - 120.0;
+        self.caixa(r(a.x + 8.0, a.y + 8.0, a.w - 16.0 - 108.0 - 88.0, 32.0), Uso::Busca, &texto, "Pesquisar no documento", false, true);
+        self.tela.escrever(&conta, a.dir() - 120.0, a.cy(), NORMAL, 12.0, t.apagado, Lado::Direita);
+        let mut x = a.dir() - 112.0;
         for (ic, acao, d) in [
             (Icone::Cima, Acao::Proximo(-1), "Anterior (Shift+Enter)"),
             (Icone::Baixo, Acao::Proximo(1), "Próximo (Enter)"),
             (Icone::Fechar, Acao::FecharBusca, "Fechar a pesquisa (Esc)"),
         ] {
-            x += self.botao(x, a.y + 4.0, 36.0, "", Some(ic), Estilo::Simples, acao, d) + 2.0;
+            x += self.botao(x, a.y + 8.0, 32.0, "", Some(ic), Estilo::Simples, acao, d) + 4.0;
         }
     }
 
-    /// As barras soltas em cima das páginas: a da ferramenta, a da assinatura e o número da página.
+    /// O botão que aparece junto de uma anotação tocada.
     fn pintar_flutuantes(&mut self) {
         let Some(i) = self.indice().filter(|i| self.abas[*i].fase == Fase::Pronta) else { return };
-        // Com uma pergunta aberta, estas barras não recebem cliques
-        let coberto = self.coberto();
-        let antes = self.areas.len();
-        self.em_cima = !coberto;
-        let t = self.tela.tema;
+        // Com uma pergunta aberta, ele não recebe cliques
+        if self.coberto() {
+            return;
+        }
         let (v, duas) = (self.vista(), self.pref.duas);
         let a = &self.abas[i];
-        let s = format!("Página {} de {}", a.atual(&v, duas) + 1, a.tamanhos.len());
-        let w = self.tela.largura(&s, NORMAL, 13.0) + 28.0;
-        let b = r(v.dir() - w - 18.0, v.pe() - 46.0, w, 30.0);
-        self.tela.redondo(b, 15.0, if self.passa(&b) { t.alto } else { t.cartao });
-        self.tela.escrever(&s, b.cx(), b.cy(), NORMAL, 13.0, t.texto, Lado::Centro);
-        self.area(b, Acao::IrPara, "Ir para página (Ctrl+G)");
-
-        if let Some((p, _, x)) = self.abas[i].anotacao {
-            let a = &self.abas[i];
-            if let Some((_, q)) = a.visiveis(&v, duas).into_iter().find(|q| q.0 == p) {
-                let x = a.na_tela(&q, x);
-                let w = self.largura_botao("Excluir", true, false) + 8.0;
-                let y = if x.y - 54.0 > v.y { x.y - 54.0 } else { (x.pe() + 10.0).min(v.pe() - 60.0) };
-                let b = r((x.cx() - w / 2.0).clamp(v.x + 8.0, v.dir() - w - 8.0), y, w, 44.0);
-                self.tela.contornado(b, 22.0, t.cartao, t.linha, 1.0);
-                self.area(b, Acao::Nada, "");
-                self.botao(b.x + 4.0, b.y + 4.0, 36.0, "Excluir", Some(Icone::Lixo), Estilo::Simples, Acao::ApagarAnotacao, "Delete");
-            }
-        }
-
-        let a = &self.abas[i];
-        if a.busca.aberta {
-        } else if a.posta.is_some() {
-            self.pilula(v, "Arraste a assinatura até o lugar", None, None, Some(("Fixar", Acao::FixarAssinatura)));
-        } else if let Some(f) = a.ferramenta {
-            let n = a.tarjas.len();
-            match f {
-                Ferramenta::Marcar => self.pilula(v, "Arraste sobre o texto", Some(0), None, None),
-                Ferramenta::Caneta => {
-                    let e = format!("{:.1}", self.espessura).replace('.', ",");
-                    self.pilula(v, "Desenhe na página", Some(1), Some((e, Acao::Espessura(-0.5), Acao::Espessura(0.5))), None);
-                }
-                Ferramenta::Texto => {
-                    let e = format!("{}", self.letra);
-                    self.pilula(v, "Clique onde escrever", Some(2), Some((e, Acao::Letra(-1.0), Acao::Letra(1.0))), None);
-                }
-                Ferramenta::Tarjar => {
-                    let s = match n {
-                        0 => "Arraste sobre o que esconder".to_string(),
-                        1 => "1 trecho. O texto embaixo será apagado de vez.".into(),
-                        n => format!("{n} trechos. O texto embaixo será apagado de vez."),
-                    };
-                    self.pilula(v, &s, None, None, (n > 0).then_some(("Criar PDF tarjado", Acao::Tarjar)));
-                }
-            }
-        }
-        if coberto {
-            self.areas.truncate(antes);
-        }
-        self.em_cima = true;
-    }
-
-    /// Barra em cima da página: aviso, cores, tamanho e botão principal.
-    fn pilula(&mut self, v: R, texto: &str, cores: Option<usize>, tamanho: Option<(String, Acao, Acao)>, botao: Option<(&str, Acao)>) {
-        let t = self.tela.tema;
-        let lb = botao.as_ref().map_or(0.0, |b| self.largura_botao(b.0, false, true) + 6.0);
-        let extras = 6.0 + if cores.is_some() { 40.0 * 6.0 + 6.0 } else { 0.0 } + if tamanho.is_some() { 112.0 } else { 0.0 } + lb;
-        let espaco = v.w - 24.0 - extras - 34.0;
-        let texto = if espaco > 60.0 { self.tela.cabe(texto, NORMAL, 14.0, espaco) } else { String::new() };
-        let lt = self.tela.largura(&texto, NORMAL, 14.0);
-        let w = 20.0 + lt + 14.0 + extras;
-        let a = r(v.cx() - w / 2.0, v.y + 10.0, w, 46.0);
-        self.tela.contornado(a, 23.0, t.cartao, t.linha, 1.0);
-        self.area(a, Acao::Nada, "");
-        self.tela.escrever(&texto, a.x + 20.0, a.cy(), NORMAL, 14.0, t.texto, Lado::Esquerda);
-        let mut x = a.x + 20.0 + lt + 14.0;
-        if let Some(k) = cores {
-            for (n, (nome, c)) in CORES.iter().enumerate() {
-                let b = r(x + 4.0, a.cy() - 14.0, 28.0, 28.0);
-                if self.cores[k] == n {
-                    self.tela.redondo(b.dentro(-4.0), 18.0, t.texto);
-                    self.tela.redondo(b.dentro(-2.0), 16.0, t.cartao);
-                }
-                self.tela.redondo(b, 14.0, *c);
-                self.area(b.dentro(-4.0), Acao::PorCor(n), nome);
-                x += 40.0;
-            }
-            x += 6.0;
-        }
-        if let Some((valor, menos, mais)) = tamanho {
-            self.botao(x, a.y + 5.0, 36.0, "", Some(Icone::Menos), Estilo::Simples, menos, "Diminuir");
-            self.tela.escrever(&valor, x + 53.0, a.cy(), NORMAL, 14.0, t.texto, Lado::Centro);
-            self.botao(x + 70.0, a.y + 5.0, 36.0, "", Some(Icone::Abrir), Estilo::Simples, mais, "Aumentar");
-        }
-        if let Some((s, acao)) = botao {
-            self.botao(a.dir() - lb, a.y + 5.0, 36.0, s, None, Estilo::Primario, acao, "");
+        if let Some((p, _, x)) = a.anotacao
+            && let Some((_, q)) = a.visiveis(&v, duas).into_iter().find(|q| q.0 == p)
+        {
+            let x = a.na_tela(&q, x);
+            let w = self.largura_botao("Excluir", true) + 8.0;
+            let y = if x.y - 50.0 > v.y { x.y - 50.0 } else { (x.pe() + 10.0).min(v.pe() - 50.0) };
+            let b = r((x.cx() - w / 2.0).clamp(v.x + 8.0, v.dir() - w - 8.0), y, w, 40.0);
+            self.solta(b, RAIO_GRANDE);
+            self.area(b, Acao::Nada, "");
+            self.botao(b.x + 4.0, b.y + 4.0, 32.0, "Excluir", Some(Icone::Lixo), Estilo::Simples, Acao::ApagarAnotacao, "Delete");
         }
     }
 
@@ -817,33 +1076,44 @@ impl App {
     fn pintar_lista(&mut self) {
         let t = self.tela.tema;
         let (jw, jh) = self.tamanho();
-        let Some(l) = &mut self.lista else { return };
-        let alto = |s: &str| if s.is_empty() { 11.0 } else { 38.0 };
-        let total: f32 = l.itens.iter().map(|i| alto(&i.0)).sum();
-        let h = (total + 16.0).min(jh - 16.0);
-        l.rolagem = l.rolagem.clamp(0.0, total + 16.0 - h);
-        let a = r(l.x.min(jw - 292.0), l.y.min(jh - h - 8.0).max(8.0), 284.0, h);
-        let (itens, mut y) = (l.itens.clone(), a.y + 8.0 - l.rolagem);
-        self.tela.contornado(a, 18.0, t.cartao, t.linha, 1.0);
+        let Some((itens, lx, ly, direita)) = self.lista.as_ref().map(|l| (l.itens.clone(), l.x, l.y, l.direita)) else { return };
+        let partes = |s: &str| s.split_once('\t').map_or((s.to_string(), String::new()), |(a, b)| (a.into(), b.into()));
+        let com_icone = itens.iter().any(|i| i.1 || icone_do_item(&i.2).is_some());
+        let recuo = if com_icone { 38.0 } else { 10.0 };
+        let mais_largo = itens.iter().map(|i| partes(&i.0)).map(|(s, k)| {
+            self.tela.largura(&s, NORMAL, 14.0) + if k.is_empty() { 0.0 } else { self.tela.largura(&k, NORMAL, 12.0) + 32.0 }
+        });
+        let w = (mais_largo.fold(0.0, f32::max) + recuo + 24.0).clamp(180.0, 420.0);
+        let alto = |s: &str| if s.is_empty() { 9.0 } else { 32.0 };
+        let total: f32 = itens.iter().map(|i| alto(&i.0)).sum();
+        let h = (total + 10.0).min(jh - BARRA - 12.0);
+        let x = if direita { lx - w } else { lx };
+        let a = r(x.min(jw - w - 8.0).max(4.0), ly.min(jh - h - 8.0).max(BARRA + 4.0), w, h);
+        let mut y = a.y + 5.0;
+        if let Some(l) = &mut self.lista {
+            l.rolagem = l.rolagem.clamp(0.0, total + 10.0 - h);
+            y -= l.rolagem;
+        }
+        self.solta(a, RAIO_GRANDE);
         self.area(a, Acao::Nada, "");
         self.tela.recortar(a.dentro(1.0));
         for (s, marcado, acao) in itens {
             let h = alto(&s);
             if s.is_empty() {
-                self.tela.linha(a.x + 16.0, y + 5.0, a.w - 32.0);
+                self.tela.linha(a.x + 1.0, y + 4.0, a.w - 2.0);
             } else {
-                let b = r(a.x + 8.0, y, a.w - 16.0, h);
+                let b = r(a.x + 5.0, y, a.w - 10.0, h);
                 if b.cruza(&a) {
                     if self.passa(&b) {
-                        self.tela.redondo(b, 12.0, t.alto);
+                        self.tela.redondo(b, RAIO, t.alto);
                     }
-                    let (texto, atalho) = s.split_once('\t').unwrap_or((&s, ""));
-                    let la = self.tela.largura(atalho, NORMAL, 12.0);
-                    let texto = self.tela.cabe(texto, NORMAL, 14.0, b.w - 48.0 - la);
-                    self.tela.escrever(&texto, b.x + 12.0, b.cy(), NORMAL, 14.0, t.texto, Lado::Esquerda);
-                    self.tela.escrever(atalho, b.dir() - 12.0, b.cy(), NORMAL, 12.0, t.apagado, Lado::Direita);
-                    if marcado {
-                        self.tela.icone(Icone::Certo, b.dir() - 20.0, b.cy(), 16.0, t.primaria);
+                    let (texto, atalho) = partes(&s);
+                    let la = self.tela.largura(&atalho, NORMAL, 12.0);
+                    let texto = self.tela.cabe(&texto, NORMAL, 14.0, b.w - recuo - 10.0 - la);
+                    self.tela.escrever(&texto, b.x + recuo, b.cy(), NORMAL, 14.0, t.texto, Lado::Esquerda);
+                    self.tela.escrever(&atalho, b.dir() - 10.0, b.cy(), NORMAL, 12.0, t.apagado, Lado::Direita);
+                    if let Some(i) = if marcado { Some(Icone::Certo) } else { icone_do_item(&acao) } {
+                        self.tela.icone(i, b.x + 18.0, b.cy(), 16.0, t.texto);
                     }
                     self.area(cortado(b, &a), acao, "");
                 }
@@ -853,78 +1123,95 @@ impl App {
         draw::pop_clip();
     }
 
-    fn pintar_dialogo(&mut self) {
+    /// Escurece a janela e desenha uma pergunta, com a faixa dos botões no pé.
+    fn folha_da_pergunta(&mut self, w: f32, h: f32, pe: f32, titulo: &str) -> R {
         let t = self.tela.tema;
         let (jw, jh) = self.tamanho();
-        self.tela.veu(r(0.0, 0.0, jw, jh), 0, 90);
+        self.tela.veu(r(0.0, 0.0, jw, jh), 0, 77);
+        let a = r((jw - w) / 2.0, ((jh - h) / 2.0).max(BARRA + 2.0), w, h);
+        self.flutuam.push(a);
+        self.tela.contornado(a, RAIO_GRANDE, t.fundo, t.borda_baixo, 1.0);
+        let c = r(a.x + 1.0, a.y + 1.0, w - 2.0, h - pe - 1.0);
+        self.tela.redondo(c, RAIO_GRANDE - 1.0, t.cartao);
+        self.tela.cheio(r(c.x, c.pe() - 10.0, c.w, 10.0), t.cartao);
+        self.tela.linha(c.x, c.pe(), c.w);
+        self.area(a, Acao::Nada, "");
+        self.tela.escrever(titulo, a.x + 24.0, a.y + 38.0, FORTE, 20.0, t.texto, Lado::Esquerda);
+        a
+    }
+
+    fn pintar_dialogo(&mut self) {
+        let t = self.tela.tema;
         let Some(d) = &self.dialogo else { return };
         let (titulo, texto, botoes, campo) = (d.titulo.clone(), d.texto.clone(), d.botoes.clone(), d.campo.clone());
-        let w = 480f32.min(jw - 32.0);
-        let ht = self.tela.paragrafo(&texto, 0.0, 0.0, w - 56.0, NORMAL, 14.0, t.apagado, false);
-        let h = 62.0 + ht + if campo.is_some() { 58.0 } else { 0.0 } + 80.0;
-        let a = r((jw - w) / 2.0, (jh - h) / 2.0, w, h);
-        self.tela.redondo(a, 26.0, t.cartao);
-        self.area(a, Acao::Nada, "");
-        self.tela.escrever(&titulo, a.x + 28.0, a.y + 36.0, FORTE, 18.0, t.texto, Lado::Esquerda);
-        self.tela.paragrafo(&texto, a.x + 28.0, a.y + 58.0, w - 56.0, NORMAL, 14.0, t.apagado, true);
-        if campo.is_some() {
-            let c = r(a.x + 28.0, a.pe() - 122.0, w - 56.0, 42.0);
-            self.tela.contornado(c, 12.0, t.cartao, t.primaria, 1.5);
-            self.campo_em = Some((c.dentro(8.0), 15.0));
+        let w = 448f32.min(self.tamanho().0 - 32.0);
+        let ht = self.tela.paragrafo(&texto, 0.0, 0.0, w - 48.0, NORMAL, 14.0, t.texto, false);
+        let h = 64.0 + ht + if campo.is_some() { 44.0 } else { 0.0 } + 24.0 + 80.0;
+        let a = self.folha_da_pergunta(w, h, 80.0, &titulo);
+        self.tela.paragrafo(&texto, a.x + 24.0, a.y + 64.0, w - 48.0, NORMAL, 14.0, t.texto, true);
+        if let Some(u) = campo {
+            self.caixa(r(a.x + 24.0, a.pe() - 136.0, w - 48.0, 32.0), u, "", "", false, false);
         }
-        let mut x = a.dir() - 28.0;
-        for (n, (s, acao)) in botoes.iter().enumerate().rev() {
-            let ultimo = n + 1 == botoes.len();
-            x -= self.largura_botao(s, false, ultimo);
-            self.botao(x, a.pe() - 62.0, 40.0, s, None, if ultimo { Estilo::Primario } else { Estilo::Simples }, acao.clone(), "");
-            x -= 6.0;
+        // Todos com a mesma largura, e o principal primeiro. Um botão sozinho fica na metade da direita.
+        let n = botoes.len().max(2) as f32;
+        let lw = (w - 48.0 - 8.0 * (n - 1.0)) / n;
+        let mut x = if botoes.len() == 1 { a.x + 32.0 + lw } else { a.x + 24.0 };
+        for (i, (s, acao)) in botoes.into_iter().rev().enumerate() {
+            self.botao_em(r(x, a.pe() - 56.0, lw, 32.0), &s, None, if i == 0 { Estilo::Primario } else { Estilo::Comum }, acao, "");
+            x += lw + 8.0;
         }
     }
 
     fn pintar_assinatura(&mut self) {
         let t = self.tela.tema;
-        let (jw, jh) = self.tamanho();
-        self.tela.veu(r(0.0, 0.0, jw, jh), 0, 90);
         let (tem, desenhou) = self.assina.as_ref().map_or((false, false), |a| (a.guardada.is_some(), !a.tracos.is_empty()));
-        let (w, h) = (PAPEL.0 + 56.0, 62.0 + PAPEL.1 + 84.0 + if tem { 84.0 } else { 0.0 });
-        let a = r((jw - w) / 2.0, (jh - h) / 2.0, w, h);
-        self.tela.redondo(a, 26.0, t.cartao);
-        self.area(a, Acao::Nada, "");
-        self.tela.escrever("Assinar", a.x + 28.0, a.y + 36.0, FORTE, 18.0, t.texto, Lado::Esquerda);
-        let mut y = a.y + 62.0;
+        let (w, h) = (PAPEL.0 + 48.0, 64.0 + PAPEL.1 + 88.0 + if tem { 80.0 } else { 0.0 });
+        let a = self.folha_da_pergunta(w, h, 72.0, "Assinar");
+        let mut y = a.y + 64.0;
         if tem {
-            let q = r(a.x + 28.0, y, 180.0, 68.0);
-            self.tela.contornado(q, 12.0, 0xFFFFFF, t.linha, 1.0);
+            let q = r(a.x + 24.0, y, 180.0, 68.0);
+            self.tela.contornado(q, RAIO, 0xFFFFFF, t.borda, 1.0);
             if let Some(i) = self.assina.as_mut().and_then(|a| a.guardada.as_mut()) {
                 let k = ((q.w - 20.0) / i.data_w() as f32).min((q.h - 14.0) / i.data_h() as f32);
                 let (iw, ih) = (i.data_w() as f32 * k, i.data_h() as f32 * k);
                 self.tela.imagem(i, r(q.cx() - iw / 2.0, q.cy() - ih / 2.0, iw, ih));
             }
-            let k = self.botao(q.dir() + 12.0, q.cy() - 20.0, 40.0, "Usar esta", None, Estilo::Primario, Acao::AssinaturaGuardada, "");
-            self.botao(q.dir() + 18.0 + k, q.cy() - 20.0, 40.0, "Esquecer", None, Estilo::Simples, Acao::AssinaturaEsquecer, "");
-            y += 84.0;
+            let k = self.botao(q.dir() + 12.0, q.cy() - 16.0, 32.0, "Usar esta", None, Estilo::Comum, Acao::AssinaturaGuardada, "");
+            self.botao(q.dir() + 20.0 + k, q.cy() - 16.0, 32.0, "Esquecer", None, Estilo::Simples, Acao::AssinaturaEsquecer, "");
+            y += 80.0;
         }
-        let p = r(a.x + 28.0, y, PAPEL.0, PAPEL.1);
-        self.tela.contornado(p, 12.0, 0xFFFFFF, t.linha, 1.0);
+        let p = r(a.x + 24.0, y, PAPEL.0, PAPEL.1);
+        self.tela.contornado(p, RAIO, 0xFFFFFF, t.borda, 1.0);
         self.area(p, Acao::Nada, "papel");
         if !desenhou {
-            self.tela.escrever("Desenhe a assinatura aqui", p.cx(), p.cy(), NORMAL, 14.0, 0x6B717B, Lado::Centro);
+            self.tela.escrever("Desenhe a assinatura aqui", p.cx(), p.cy(), NORMAL, 14.0, 0x5C5C5C, Lado::Centro);
         }
         for l in self.assina.iter().flat_map(|a| &a.tracos) {
             let l: Vec<_> = l.iter().map(|q| (p.x + q.0, p.y + q.1)).collect();
             self.tela.traco(&l, 2.7, 0x1B1D22);
         }
-        let y = a.pe() - 62.0;
-        let k = self.botao(a.x + 20.0, y, 40.0, "Usar imagem…", Some(Icone::Imagem), Estilo::Simples, Acao::AssinaturaImagem, "");
+        let y = a.pe() - 52.0;
+        let k = self.botao(a.x + 24.0, y, 32.0, "Usar imagem…", Some(Icone::Imagem), Estilo::Comum, Acao::AssinaturaImagem, "");
         if desenhou {
-            self.botao(a.x + 24.0 + k, y, 40.0, "Limpar", None, Estilo::Simples, Acao::AssinaturaLimpar, "");
+            self.botao(a.x + 32.0 + k, y, 32.0, "Limpar", None, Estilo::Comum, Acao::AssinaturaLimpar, "");
         }
-        let lu = self.largura_botao("Usar", false, true);
         let e = if desenhou { Estilo::Primario } else { Estilo::Desligado };
-        self.botao(a.dir() - 28.0 - lu, y, 40.0, "Usar", None, e, Acao::AssinaturaDesenhada, "");
-        let lc = self.largura_botao("Cancelar", false, false);
-        self.botao(a.dir() - 34.0 - lu - lc, y, 40.0, "Cancelar", None, Estilo::Simples, Acao::Voltar, "");
+        self.botao_em(r(a.dir() - 24.0 - 208.0, y, 100.0, 32.0), "Usar", None, e, Acao::AssinaturaDesenhada, "");
+        self.botao_em(r(a.dir() - 24.0 - 100.0, y, 100.0, 32.0), "Cancelar", None, Estilo::Comum, Acao::Voltar, "");
     }
+}
+
+pub fn nome_do_tema(e: Escolha) -> &'static str {
+    match e {
+        Escolha::Claro => "Claro",
+        Escolha::Escuro => "Escuro",
+        Escolha::Windows => "Usar o do Windows",
+    }
+}
+
+/// Nos botões altos da barra de comandos o ícone é maior.
+fn lado_do_icone(h: f32) -> f32 {
+    if h > 34.0 { 20.0 } else { 16.0 }
 }
 
 /// Onde a página está na tela, com o que se sabe dela.

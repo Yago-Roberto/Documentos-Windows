@@ -1,6 +1,6 @@
 # Interface em Fluent Design
 
-**Situação:** concept aprovado em 31/12/2026. Falta aprovar este documento.
+**Situação:** concept e desenho técnico aprovados em 31/12/2026.
 
 **Concept:** https://claude.ai/artifact/Wtj6hys3tL4WcA8eJ1Ki6Y (nove telas, mais a folha do ícone; o Mica
 aparece simulado). Ele manda na

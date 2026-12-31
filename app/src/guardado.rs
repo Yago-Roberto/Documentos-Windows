@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Yago Roberto Reis Costa
 //! O que o programa guarda no computador: recentes, preferências e a assinatura. Também garante que só exista uma janela.
 
+pub mod aparencia;
+pub mod icones;
+
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -90,11 +93,23 @@ pub struct Preferencias {
     pub largura: i32,
     pub altura: i32,
     pub maximizada: bool,
+    pub tema: Escolha,
+    /// Nada, enquanto ninguém escolheu: vale o padrão do computador.
+    pub mica: Option<bool>,
+    /// A cor de destaque é a do Windows, e não a do ícone.
+    pub destaque: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Escolha {
+    Windows,
+    Claro,
+    Escuro,
 }
 
 impl Default for Preferencias {
     fn default() -> Self {
-        Preferencias { noturno: false, duas: false, painel: 'm', largura: 1280, altura: 800, maximizada: false }
+        Preferencias { noturno: false, duas: false, painel: 'm', largura: 1280, altura: 800, maximizada: false, tema: Escolha::Windows, mica: None, destaque: true }
     }
 }
 
@@ -110,6 +125,15 @@ pub fn ler_preferencias(p: &Pastas) -> Preferencias {
             "largura" => r.largura = numero(r.largura),
             "altura" => r.altura = numero(r.altura),
             "maximizada" => r.maximizada = v == "sim",
+            "tema" => {
+                r.tema = match v {
+                    "claro" => Escolha::Claro,
+                    "escuro" => Escolha::Escuro,
+                    _ => Escolha::Windows,
+                }
+            }
+            "mica" => r.mica = ["nao", "sim"].iter().position(|x| *x == v).map(|i| i == 1),
+            "destaque" => r.destaque = v != "framboesa",
             _ => {}
         }
     }
@@ -118,14 +142,21 @@ pub fn ler_preferencias(p: &Pastas) -> Preferencias {
 
 pub fn gravar_preferencias(p: &Pastas, r: &Preferencias) -> Result<(), Erro> {
     let s = |b: bool| if b { "sim" } else { "nao" };
+    let tema = match r.tema {
+        Escolha::Windows => "windows",
+        Escolha::Claro => "claro",
+        Escolha::Escuro => "escuro",
+    };
+    let mica = r.mica.map_or(String::new(), |m| format!("mica={}\n", s(m)));
     let t = format!(
-        "noturno={}\nduas={}\npainel={}\nlargura={}\naltura={}\nmaximizada={}\n",
+        "noturno={}\nduas={}\npainel={}\nlargura={}\naltura={}\nmaximizada={}\ntema={tema}\n{mica}destaque={}\n",
         s(r.noturno),
         s(r.duas),
         r.painel,
         r.largura,
         r.altura,
-        s(r.maximizada)
+        s(r.maximizada),
+        if r.destaque { "windows" } else { "framboesa" }
     );
     p.gravar("preferencias.txt", t.as_bytes())
 }
@@ -228,8 +259,23 @@ mod testes {
         let r = Preferencias { noturno: true, painel: 's', largura: 900, ..Default::default() };
         gravar_preferencias(&p, &r).unwrap();
         assert_eq!(ler_preferencias(&p), r);
-        std::fs::write(p.dados.join("preferencias.txt"), "largura=-5\npainel=\naltura=x\n").unwrap();
+        for (tema, mica) in [(Escolha::Claro, Some(true)), (Escolha::Escuro, Some(false)), (Escolha::Windows, None)] {
+            let r = Preferencias { tema, mica, destaque: mica.is_none(), ..Default::default() };
+            gravar_preferencias(&p, &r).unwrap();
+            assert_eq!(ler_preferencias(&p), r);
+        }
+        std::fs::write(p.dados.join("preferencias.txt"), "largura=-5\npainel=\naltura=x\ntema=azul\nmica=talvez\ndestaque=\n").unwrap();
         assert_eq!(ler_preferencias(&p), Preferencias::default());
+    }
+
+    #[test]
+    fn preferencias_da_versao_anterior_continuam_valendo() {
+        let p = pastas("anterior");
+        std::fs::create_dir_all(&p.dados).unwrap();
+        std::fs::write(p.dados.join("preferencias.txt"), "noturno=sim\nduas=sim\npainel=s\nlargura=1000\naltura=700\nmaximizada=nao\n").unwrap();
+        let r = Preferencias { noturno: true, duas: true, painel: 's', largura: 1000, altura: 700, ..Default::default() };
+        assert_eq!(ler_preferencias(&p), r);
+        assert_eq!((r.tema, r.mica, r.destaque), (Escolha::Windows, None, true));
     }
 
     #[test]

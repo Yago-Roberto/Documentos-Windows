@@ -12,7 +12,8 @@ use fltk::{draw, enums};
 use nucleo::Imagem;
 use nucleo::leitor::desenho;
 
-use crate::icones::{self, Icone};
+pub use guardado::aparencia::{Cor, ESCURO, Tema};
+use guardado::icones::{self, Icone};
 
 /// Um retângulo: esquerda, alto, largura e altura.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -52,61 +53,13 @@ impl R {
     }
 }
 
-pub type Cor = u32;
+/// Cantos dos controles e cartões, e os da janela, dos menus e das perguntas.
+pub const RAIO: f32 = 4.0;
+pub const RAIO_GRANDE: f32 = 8.0;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Tema {
-    pub escuro: bool,
-    pub fundo: Cor,
-    pub cartao: Cor,
-    pub texto: Cor,
-    pub apagado: Cor,
-    pub alto: Cor,
-    pub linha: Cor,
-    pub mesa: Cor,
-    pub primaria: Cor,
-    pub na_primaria: Cor,
-    /// O círculo dos ícones das ferramentas, e o ícone em cima dele.
-    pub cont: Cor,
-    pub no_cont: Cor,
-    pub erro: Cor,
-}
-
-pub const CLARO: Tema = Tema {
-    escuro: false,
-    fundo: 0xF2F2F2,
-    cartao: 0xFAFAFA,
-    texto: 0x000000,
-    apagado: 0x636363,
-    alto: 0xE6E6E6,
-    linha: 0xDADADA,
-    mesa: 0xE2E3E5,
-    primaria: 0x294173,
-    na_primaria: 0xFFFFFF,
-    cont: 0xD6E0F5,
-    no_cont: 0x1D3466,
-    erro: 0xB3261E,
-};
-pub const ESCURO: Tema = Tema {
-    escuro: true,
-    fundo: 0x000000,
-    cartao: 0x252525,
-    texto: 0xFFFFFF,
-    apagado: 0xA3A3A3,
-    alto: 0x303030,
-    linha: 0x3B3B3B,
-    mesa: 0x0F0F0F,
-    primaria: 0x96B4FA,
-    na_primaria: 0x0B1F4B,
-    cont: 0x2350A4,
-    no_cont: 0xE3EBFF,
-    erro: 0xF2B8B5,
-};
-
-/// As letras do programa. As duas últimas tomam o lugar de fontes que ele não usa.
+/// As letras do programa.
 pub const NORMAL: Font = Font::Helvetica;
 pub const FORTE: Font = Font::HelveticaBold;
-pub const LEVE: Font = Font::Times;
 pub const FIXA: Font = Font::Courier;
 
 pub fn cor(c: Cor) -> Color {
@@ -123,8 +76,9 @@ pub enum Lado {
 pub struct Tela {
     pub esc: f32,
     pub tema: Tema,
-    cantos: HashMap<(i32, Cor, bool), [RgbImage; 4]>,
+    cantos: HashMap<(i32, Cor), [RgbImage; 4]>,
     icones: HashMap<(Icone, i32, Cor, bool), RgbImage>,
+    programa: HashMap<i32, RgbImage>,
 }
 
 /// Quanto de um ponto fica dentro do quarto de círculo de raio [raio] com centro no canto de baixo à direita.
@@ -140,14 +94,14 @@ fn rgba(b: &[u8], w: i32, h: i32) -> Option<RgbImage> {
 impl Tela {
     pub fn nova(esc: f32, tema: Tema) -> Tela {
         let f: &[(Font, &str)] = if cfg!(windows) {
-            &[(NORMAL, "Segoe UI"), (FORTE, "Segoe UI Semibold"), (LEVE, "Segoe UI Light"), (FIXA, "Consolas")]
+            &[(NORMAL, "Segoe UI"), (FORTE, "Segoe UI Semibold"), (FIXA, "Consolas")]
         } else {
-            &[(NORMAL, " Liberation Sans"), (FORTE, "BLiberation Sans"), (LEVE, " Liberation Sans"), (FIXA, " Liberation Mono")]
+            &[(NORMAL, " Liberation Sans"), (FORTE, "BLiberation Sans"), (FIXA, " Liberation Mono")]
         };
         for (slot, nome) in f {
             Font::set_font(*slot, nome);
         }
-        Tela { esc, tema, cantos: HashMap::new(), icones: HashMap::new() }
+        Tela { esc, tema, cantos: HashMap::new(), icones: HashMap::new(), programa: HashMap::new() }
     }
 
     pub fn mudar(&mut self, esc: f32, tema: Tema) {
@@ -176,15 +130,14 @@ impl Tela {
         draw::draw_rect_fill(self.p(x), self.p(y), self.p(w), self.p(1.0).max(1), cor(self.tema.linha));
     }
 
-    fn canto(&mut self, raio: i32, c: Cor, avesso: bool) -> &mut [RgbImage; 4] {
-        self.cantos.entry((raio, c, avesso)).or_insert_with(|| {
+    fn canto(&mut self, raio: i32, c: Cor) -> &mut [RgbImage; 4] {
+        self.cantos.entry((raio, c)).or_insert_with(|| {
             std::array::from_fn(|q| {
                 let mut b = Vec::with_capacity((raio * raio * 4) as usize);
                 for y in 0..raio {
                     for x in 0..raio {
                         let k = cobre(if q % 2 == 0 { x } else { raio - 1 - x }, if q < 2 { y } else { raio - 1 - y }, raio);
-                        let a = if avesso { 1.0 - k } else { k };
-                        b.extend([(c >> 16) as u8, (c >> 8) as u8, c as u8, (a * 255.0) as u8]);
+                        b.extend([(c >> 16) as u8, (c >> 8) as u8, c as u8, (k * 255.0) as u8]);
                     }
                 }
                 rgba(&b, raio, raio).expect("o canto tem o tamanho certo")
@@ -202,7 +155,7 @@ impl Tela {
         draw::draw_rect_fill(x + q, y, w - 2 * q, h, k);
         draw::draw_rect_fill(x, y + q, q, h - 2 * q, k);
         draw::draw_rect_fill(x + w - q, y + q, q, h - 2 * q, k);
-        for (i, s) in self.canto(q, c, false).iter_mut().enumerate() {
+        for (i, s) in self.canto(q, c).iter_mut().enumerate() {
             let (dx, dy) = (if i % 2 == 0 { 0 } else { w - q }, if i < 2 { 0 } else { h - q });
             s.draw(x + dx, y + dy, q, q);
         }
@@ -214,14 +167,10 @@ impl Tela {
         self.redondo(a.dentro(grossura), raio - grossura, c);
     }
 
-    /// Cobre os cantos de uma área já desenhada, para ela parecer arredondada.
-    pub fn aparar(&mut self, a: R, raio: f32, fora: Cor) {
-        let (x, y, w, h) = self.px(a);
-        let q = self.p(raio);
-        for (i, s) in self.canto(q, fora, true).iter_mut().enumerate() {
-            let (dx, dy) = (if i % 2 == 0 { 0 } else { w - q }, if i < 2 { 0 } else { h - q });
-            s.draw(x + dx, y + dy, q, q);
-        }
+    /// Botão ou campo: a borda de baixo tem outra cor, com [grossura].
+    pub fn controle(&mut self, a: R, c: Cor, borda: Cor, baixo: Cor, grossura: f32) {
+        self.contornado(a, RAIO, c, borda, 1.0);
+        self.cheio(r(a.x + RAIO - 1.0, a.pe() - grossura, a.w - 2.0 * RAIO + 2.0, grossura), baixo);
     }
 
     /// Cor por cima do que já está desenhado, com transparência de 0 a 255.
@@ -242,19 +191,27 @@ impl Tela {
         self.icone_de(i, cx, cy, lado, c, false);
     }
 
-    pub fn icone_de(&mut self, i: Icone, cx: f32, cy: f32, lado: f32, c: Cor, espelho: bool) {
+    /// Com [preenchido], usa o desenho do item escolhido, se o ícone tem um.
+    pub fn icone_de(&mut self, i: Icone, cx: f32, cy: f32, lado: f32, c: Cor, preenchido: bool) {
         let n = self.p(lado);
         let (x, y) = (self.p(cx) - n / 2, self.p(cy) - n / 2);
-        let img = self.icones.entry((i, n, c, espelho)).or_insert_with(|| {
-            let m = desenho(&icones::svg(i), n as f32 / 24.0).unwrap_or(Imagem { w: 1, h: 1, rgb: vec![255; 3] });
-            let b: Vec<u8> = (0..m.h)
-                .flat_map(|y| (0..m.w).map(move |x| (x, y)))
-                .flat_map(|(x, y)| {
-                    let a = 255 - m.ponto(if espelho { m.w - 1 - x } else { x }, y)[0];
-                    [(c >> 16) as u8, (c >> 8) as u8, c as u8, a]
-                })
-                .collect();
+        let img = self.icones.entry((i, n, c, preenchido)).or_insert_with(|| {
+            let (s, medida) = icones::svg(i, lado, preenchido);
+            let m = desenho(s, n as f32 / medida).unwrap_or(Imagem { w: 1, h: 1, rgb: vec![255; 3] });
+            let b: Vec<u8> = m.rgb.chunks_exact(3).flat_map(|p| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255 - p[0]]).collect();
             rgba(&b, m.w as i32, m.h as i32).expect("o ícone tem o tamanho certo")
+        });
+        img.draw(x, y, n, n);
+    }
+
+    /// O ícone do programa.
+    pub fn programa(&mut self, cx: f32, cy: f32, lado: f32) {
+        let n = self.p(lado);
+        let (x, y) = (self.p(cx) - n / 2, self.p(cy) - n / 2);
+        let img = self.programa.entry(n).or_insert_with(|| {
+            let i = image::load_from_memory(include_bytes!("../documentos.png")).expect("o ícone do programa é um PNG").to_rgba8();
+            let i = image::imageops::resize(&i, n as u32, n as u32, image::imageops::FilterType::Lanczos3);
+            rgba(&i, n, n).expect("o ícone tem o tamanho certo")
         });
         img.draw(x, y, n, n);
     }
@@ -434,6 +391,6 @@ pub fn para_tela(i: &Imagem) -> Option<RgbImage> {
 
 /// O ícone da janela, o mesmo do executável.
 pub fn icone_do_programa() -> Option<RgbImage> {
-    let i = image::load_from_memory(include_bytes!("../documentos.png")).ok()?.to_rgba8();
-    rgba(&i, i.width() as i32, i.height() as i32)
+    let i = image::load_from_memory(include_bytes!("../documentos.png")).ok()?.thumbnail_exact(64, 64).to_rgba8();
+    rgba(&i, 64, 64)
 }

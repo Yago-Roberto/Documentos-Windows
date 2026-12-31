@@ -6,7 +6,6 @@
 mod aba;
 mod autoteste;
 mod bancada;
-mod icones;
 mod janela;
 mod motor;
 mod oficina;

@@ -64,6 +64,8 @@ motores = raiz / "motores"
 for f, quem in (("LICENSE", "ONNX Runtime"), ("ThirdPartyNotices.txt", "ONNX Runtime, componentes de outros autores")):
     blocos.setdefault((motores / f).read_text(encoding="utf-8", errors="replace").strip(), []).append(quem)
 
+blocos.setdefault((raiz / "app/icones/LICENSE").read_text(encoding="utf-8").strip(), []).append("Fluent UI System Icons, da Microsoft")
+
 if "--faltam" in sys.argv:
     print(*sem, sep="\n")
     sys.exit()

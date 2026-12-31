@@ -17,10 +17,10 @@ use nucleo::ferramentas::{
 };
 use nucleo::reconhecer::Motores;
 use nucleo::renomear::{CAMPOS, Letras, ParaRenomear, Proposta, Regras, Renomeados, Separar, aplicar, data_no_nome, desfazer, erro_regex, ocupados, propor};
-use nucleo::{Erro, Imagem, imagem, leitor, metadados, pdf};
+use nucleo::{Erro, imagem, metadados};
+use guardado::icones::Icone;
 
 use crate::aba::Aba;
-use crate::icones::Icone;
 use crate::janela::Acao;
 use crate::tela::R;
 
@@ -82,7 +82,7 @@ impl Qual {
             Qual::Dividir => Icone::Dividir,
             Qual::Organizar => Icone::Organizar,
             Qual::Comprimir => Icone::Comprimir,
-            Qual::Fotos => Icone::Imagem,
+            Qual::Fotos => Icone::Fotos,
             Qual::Ler => Icone::Ler,
             Qual::Assinar => Icone::Assinar,
             Qual::Formulario => Icone::Formulario,
@@ -240,8 +240,6 @@ pub struct Bancada {
     pub maximo: (f32, f32),
     /// O lugar de cada página na tela.
     pub celulas: Vec<R>,
-    /// A primeira página do primeiro arquivo, para o cartaz do Conversor.
-    pub previa: Option<(PathBuf, Option<RgbImage>)>,
     /// O documento de Dividir e Organizar.
     pub folhas: Option<Aba>,
     /// As páginas que ficam, com os quartos de volta de cada uma.
@@ -295,7 +293,6 @@ impl Bancada {
             lendo: false,
             maximo: (0.0, 0.0),
             celulas: Vec::new(),
-            previa: None,
             folhas: None,
             ordem: Vec::new(),
             tocada: None,
@@ -510,7 +507,6 @@ impl Bancada {
             Mudar::Subir(_) | Mudar::Descer(_) => {}
             Mudar::Limpar => {
                 self.itens.clear();
-                self.previa = None;
                 self.lista_mudou();
             }
             Mudar::Tocar(i) => {
@@ -912,7 +908,6 @@ pub enum Novidade {
     /// O resultado do conjunto, quando ele é um arquivo só.
     Conjunto(Feito),
     Renomeou(Renomeados),
-    Previa(PathBuf, Option<Imagem>),
     Dentro(Vec<PathBuf>, Vec<ParaRenomear>),
     Acabou,
 }
@@ -1110,16 +1105,6 @@ pub fn ler_dentro(l: &[PathBuf]) -> Vec<ParaRenomear> {
             ParaRenomear { nome: n, data, titulo: m.titulo, autor: m.autor }
         })
         .collect()
-}
-
-/// A primeira página, com [largura] pontos de imagem.
-pub fn previa(p: &Path, largura: f32) -> Option<Imagem> {
-    std::panic::catch_unwind(|| {
-        let d = leitor::abrir(p, "").ok()?;
-        let b = d.load_page(0).ok()?.bounds().ok()?;
-        pdf::desenhar(&d, 0, (largura / b.width().max(1.0)).min(8.0)).ok()
-    })
-    .ok()?
 }
 
 pub struct Tarefa {

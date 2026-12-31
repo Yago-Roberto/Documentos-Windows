@@ -80,6 +80,8 @@ pub struct Aba {
     pub zoom: f32,
     pub rolagem: (f32, f32),
     pub rolagem_painel: f32,
+    /// Onde o alto da área das páginas estava no último desenho.
+    pub alto: f32,
     pub folhas: HashMap<usize, Desenhada>,
     pub detalhe: Option<(usize, [i32; 4], Desenhada)>,
     pub minis: HashMap<usize, Desenhada>,
@@ -115,6 +117,7 @@ impl Aba {
             zoom: 0.0,
             rolagem: (0.0, 0.0),
             rolagem_painel: 0.0,
+            alto: 0.0,
             folhas: HashMap::new(),
             detalhe: None,
             minis: HashMap::new(),
@@ -193,10 +196,16 @@ impl Aba {
 
     pub fn limitar(&mut self, vista: &R, duas: bool) {
         let (_, w, h) = self.disposicao(vista, duas);
-        // A barra da ferramenta fica por cima: deixa puxar a primeira página para baixo dela
-        let cima = if self.ferramenta.is_some() || self.posta.is_some() || self.busca.aberta { -52.0 } else { 0.0 };
         self.rolagem.0 = self.rolagem.0.clamp(0.0, (w - vista.w).max(0.0));
-        self.rolagem.1 = self.rolagem.1.clamp(cima, (h - vista.h).max(cima));
+        self.rolagem.1 = self.rolagem.1.clamp(0.0, (h - vista.h).max(0.0));
+    }
+
+    /// A linha de opções empurra a área das páginas para [alto]: o que a pessoa vê fica onde estava.
+    pub fn acompanhar(&mut self, alto: f32) {
+        if self.alto > 0.0 && self.rolagem.1 > 0.0 {
+            self.rolagem.1 = (self.rolagem.1 + alto - self.alto).max(0.0);
+        }
+        self.alto = alto;
     }
 
     /// Zoom em que a página atual ocupa a largura, ou cabe inteira.

@@ -27,14 +27,15 @@ use nucleo::editor::Campo;
 use nucleo::leitor::{Destino, Tipo, tipo};
 use nucleo::reconhecer::Motores;
 use nucleo::{Erro, Imagem, imagem};
+use guardado::aparencia::{Destaque, Tons, para_zoom, tema};
+use guardado::icones::Icone;
+use guardado::{self, Escolha, Pastas, Preferencias, Recente};
 
 use crate::aba::{Aba, Fase, Ferramenta, PONTO, Posta};
-use guardado::{self, Pastas, Preferencias, Recente};
 use crate::bancada::{self, Bancada, Estado, Ficha, Mudar, Novidade, Qual, Tarefa};
-use crate::icones::Icone;
 use crate::motor::{Motor, Pedido, Querer, Resposta, Tocado};
-use crate::tela::{CLARO, ESCURO, FIXA, NORMAL, R, Tela, cor, para_tela, r};
-use crate::win;
+use crate::tela::{FIXA, NORMAL, R, RAIO_GRANDE, Tela, cor, para_tela, r};
+use crate::win::{self, Botao};
 
 /// Um texto maior que isto trava a janela.
 const MAIOR_TEXTO: u64 = 30 << 20;
@@ -53,13 +54,17 @@ pub fn licencas() -> Option<PathBuf> {
     std::env::current_exe().ok().map(|e| e.with_file_name("LICENCAS.txt")).filter(|p| p.exists())
 }
 
+/// Altura da barra de título, com as abas, e da barra do pé do documento.
+pub const BARRA: f32 = 40.0;
+pub const STATUS: f32 = 32.0;
+
 /// Tamanho da área para desenhar a assinatura.
 pub const PAPEL: (f32, f32) = (520.0, 200.0);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Lugar {
     Recentes,
-    Sobre,
+    Configuracoes,
     Ferramentas,
     Bancada(Qual),
     /// O documento com este número.
@@ -139,6 +144,12 @@ pub enum Acao {
     /// Entra no "Abrir com" do Windows, ou sai.
     AbrirCom(bool),
     Licencas,
+    /// Minimizar, maximizar ou fechar a janela.
+    Janela(Botao),
+    EscolherTema,
+    Tema(Escolha),
+    Mica,
+    Destaque,
 }
 
 /// Para que serve o campo de digitar que está na tela.
@@ -189,6 +200,8 @@ pub struct Dialogo {
 pub struct Lista {
     pub x: f32,
     pub y: f32,
+    /// [x] é a ponta direita da lista, e não a esquerda.
+    pub direita: bool,
     /// Texto, marcado e ação. O texto vazio é uma divisão.
     pub itens: Vec<(String, bool, Acao)>,
     pub rolagem: f32,
@@ -206,6 +219,8 @@ enum Arraste {
     Tarja { pagina: usize, de: (f32, f32), ate: (f32, f32) },
     Mao { x: f32, y: f32, rolagem: (f32, f32) },
     Barra { folga: f32 },
+    /// O controle de zoom.
+    Zoom,
     Posta { dx: f32, dy: f32 },
     Tamanho,
     Assinatura,
@@ -270,12 +285,44 @@ pub struct App {
     pub escuro: Option<bool>,
     pub sujo: bool,
     cursor: Cursor,
+    /// A barra de título é do programa, com os botões da janela.
+    pub moldura: bool,
+    /// O mouse está no botão de maximizar, que é do Windows.
+    pub no_maximizar: bool,
+    pub mica_pode: bool,
+    /// O Mica está ligado agora.
+    mica: bool,
+    /// Como o Mica começa neste computador, enquanto a pessoa não escolhe.
+    mica_padrao: bool,
+    /// Os tons da cor de destaque do Windows.
+    pub tons: Option<Tons>,
+    /// O que está solto por cima da tela neste desenho.
+    pub flutuam: Vec<R>,
+    /// O trilho do controle de zoom.
+    pub trilho: Option<R>,
+    /// Este desenho passou pela janela toda, e não só por um campo.
+    pub inteiro: bool,
 }
 
 /// Página, pontos no papel e se é uma tarja.
 pub type Andamento = (usize, Vec<(f32, f32)>, bool);
 
 pub type Fila = Rc<RefCell<VecDeque<Evento>>>;
+
+/// As cores que a pessoa escolheu, com o que o Windows usa agora.
+fn tema_pedido(p: &Preferencias, windows: Option<bool>, tons: Option<Tons>) -> guardado::aparencia::Tema {
+    let escuro = match p.tema {
+        Escolha::Claro => false,
+        Escolha::Escuro => true,
+        Escolha::Windows => windows.unwrap_or_else(win::escuro),
+    };
+    let destaque = match tons {
+        Some(t) if p.destaque => Destaque::Windows(t),
+        None if p.destaque => Destaque::Padrao,
+        _ => Destaque::Framboesa,
+    };
+    tema(escuro, destaque)
+}
 
 fn agora() -> i64 {
     chrono::Local::now().timestamp()
@@ -300,8 +347,9 @@ impl App {
             .collect();
         app::keyboard_screen_scaling(false);
         let esc = escalas.first().copied().unwrap_or(1.0);
-        let tela = Tela::nova(esc, if win::escuro() { ESCURO } else { CLARO });
         let pref = guardado::ler_preferencias(&pastas);
+        let tons = win::tons();
+        let tela = Tela::nova(esc, tema_pedido(&pref, None, tons));
 
         let (_, _, sw, sh) = app::screen_work_area(0);
         let (w, h) = (tela.p(pref.largura as f32).min(sw), tela.p(pref.altura as f32).min(sh - tela.p(32.0)));
@@ -372,6 +420,16 @@ impl App {
             escuro: None,
             sujo: true,
             cursor: Cursor::Default,
+            moldura: false,
+            no_maximizar: false,
+            mica_pode: false,
+            mica: false,
+            // Num computador fraco, o fundo liso pesa menos
+            mica_padrao: win::memoria().is_none_or(|m| m > 6200) && std::thread::available_parallelism().map_or(1, |n| n.get()) > 2,
+            tons,
+            flutuam: Vec::new(),
+            trilho: None,
+            inteiro: false,
         }));
 
         let e = eu.clone();
@@ -383,6 +441,18 @@ impl App {
         });
         let e = eu.clone();
         janela.draw(move |j| {
+            // Um campo redesenhado sozinho perde a transparência do que está em volta: com o Mica, vai tudo de novo
+            let campos = match e.try_borrow_mut() {
+                Ok(mut a) if a.mica && !a.inteiro => {
+                    a.pintar();
+                    Some((a.leitor.clone(), a.campo.clone()))
+                }
+                _ => None,
+            };
+            if let Some((mut l, mut c)) = campos {
+                j.draw_child(&mut l);
+                j.draw_child(&mut c);
+            }
             if let Ok(mut a) = e.try_borrow_mut() {
                 a.pintar_por_cima();
                 // O campo de uma pergunta fica por cima dela
@@ -392,6 +462,12 @@ impl App {
                     c.redraw();
                     j.draw_child(&mut c);
                 }
+            }
+            if let Ok(mut a) = e.try_borrow_mut() {
+                if a.mica {
+                    win::passar_vidro(app::graphics_context(), j.w(), j.h(), &a.opacas(), RAIO_GRANDE * a.tela.esc, a.tela.tema.fundo);
+                }
+                a.inteiro = false;
             }
         });
         let (f, e) = (fila.clone(), eu.clone());
@@ -463,19 +539,33 @@ impl App {
 
     pub fn mostrar(&mut self) {
         self.medir_recentes();
+        let (w, h) = (self.janela.w(), self.janela.h());
         self.janela.show();
+        self.moldura = win::assumir_moldura(self.janela.raw_handle() as _, w, h);
+        self.mica_pode = win::tem_mica(self.janela.raw_handle() as _);
+        self.vestir_moldura();
         if self.pref.maximizada {
             self.janela.maximize();
         }
+    }
+
+    pub fn quer_mica(&self) -> bool {
+        self.pref.mica.unwrap_or(self.mica_padrao)
+    }
+
+    /// Passa o tema e o Mica para a moldura da janela.
+    fn vestir_moldura(&mut self) {
         let t = self.tela.tema;
-        win::barra_de_titulo(self.janela.raw_handle() as _, t.escuro, t.fundo, t.texto);
+        self.mica = win::vestir(self.janela.raw_handle() as _, t.escuro, self.mica_pode && self.quer_mica(), t.fundo);
+        self.sujo = true;
     }
 
     /// Passa as cores do tema para os campos do FLTK.
     fn vestir(&mut self) {
         let t = self.tela.tema;
+        self.janela.set_color(cor(t.fundo));
         self.campo.set_frame(FrameType::FlatBox);
-        self.campo.set_color(cor(t.cartao));
+        self.campo.set_color(cor(t.controle));
         self.campo.set_text_color(cor(t.texto));
         self.campo.set_cursor_color(cor(t.texto));
         self.campo.set_selection_color(cor(t.primaria));
@@ -499,9 +589,10 @@ impl App {
         self.leitor.set_scrollbar_size(self.tela.p(14.0));
     }
 
-    /// Acompanha o tema do Windows e a escala do monitor em que a janela está.
+    /// Acompanha o tema e a cor de destaque do Windows e a escala do monitor em que a janela está.
     fn conferir_monitor(&mut self) {
-        let tema = if self.escuro.unwrap_or_else(win::escuro) { ESCURO } else { CLARO };
+        self.tons = win::tons();
+        let tema = tema_pedido(&self.pref, self.escuro, self.tons);
         let n = self.janela.screen_num();
         if app::screen_scale(n) != 1.0 {
             app::set_screen_scale(n, 1.0);
@@ -510,13 +601,21 @@ impl App {
         if tema != self.tela.tema || esc != self.tela.esc {
             self.tela.mudar(esc, tema);
             self.vestir();
-            win::barra_de_titulo(self.janela.raw_handle() as _, tema.escuro, tema.fundo, tema.texto);
+            self.vestir_moldura();
             for a in self.abas.iter_mut().chain(self.bancadas.values_mut().filter_map(|b| b.folhas.as_mut())) {
                 a.esquecer_desenhos();
             }
             for b in self.bancadas.values_mut() {
-                (b.previa, b.giradas) = (None, HashMap::new());
+                b.giradas = HashMap::new();
             }
+            self.sujo = true;
+        }
+        let agora = win::no_maximizar();
+        if agora != self.no_maximizar {
+            (self.no_maximizar, self.sujo) = (agora, true);
+        }
+        // Um clique na barra de título também fecha o menu
+        if win::clicou_na_barra() && self.lista.take().is_some() {
             self.sujo = true;
         }
     }
@@ -533,19 +632,36 @@ impl App {
             Lugar::Bancada(_) | Lugar::Ferramentas => self.tamanho().0 < 980.0,
             _ => false,
         };
-        if curto { 60.0 } else { 204.0 }
+        if curto { 48.0 } else { 220.0 }
+    }
+
+    /// O espaço entre a borda de uma tela e o que ela mostra.
+    pub fn margem(&self) -> f32 {
+        if self.tamanho().0 < 860.0 { 24.0 } else { 36.0 }
+    }
+
+    /// A área de conteúdo. A borda da direita e a de baixo ficam fora da janela.
+    pub fn conteudo(&self) -> R {
+        let ((w, h), x) = (self.tamanho(), self.largura_menu());
+        r(x, BARRA, w - x + 12.0, h - BARRA + 12.0)
+    }
+
+    /// O documento mostra a linha com as opções da ferramenta.
+    pub fn tem_opcoes(&self) -> bool {
+        self.indice().is_some_and(|i| self.abas[i].fase == Fase::Pronta && (self.abas[i].ferramenta.is_some() || self.abas[i].posta.is_some()))
     }
 
     /// A área das páginas, com o painel do lado.
     pub fn mesa(&self) -> R {
-        let (w, h) = self.tamanho();
-        r(60.0, 106.0, w - 72.0, h - 118.0)
+        let ((w, h), x) = (self.tamanho(), self.largura_menu() + 1.0);
+        let y = BARRA + 48.0 + if self.tem_opcoes() { 44.0 } else { 0.0 };
+        r(x, y, w - x, h - STATUS - y)
     }
 
     pub fn largura_painel(&self) -> f32 {
         match self.pref.painel {
-            'm' => 128.0,
-            's' => 250.0,
+            'm' => 140.0,
+            's' => 260.0,
             _ => 0.0,
         }
     }
@@ -700,6 +816,12 @@ impl App {
         }
     }
 
+    fn guardar_preferencias(&mut self) {
+        if let Err(e) = guardado::gravar_preferencias(&self.pastas, &self.pref) {
+            eprintln!("preferências: {e}");
+        }
+    }
+
     /// Lembra em que página a leitura parou.
     fn lembrar_pagina(&mut self, i: usize) {
         let (v, duas) = (self.vista(), self.pref.duas);
@@ -740,7 +862,7 @@ impl App {
         self.dizer(
             "Salvar as mudanças?",
             format!("{n} foi mudado e ainda não foi salvo."),
-            vec![("Cancelar", Acao::Voltar), ("Descartar", Acao::Descartar(id)), ("Salvar", Acao::Confirmar)],
+            vec![("Cancelar", Acao::Voltar), ("Não salvar", Acao::Descartar(id)), ("Salvar", Acao::Confirmar)],
         );
     }
 
@@ -763,7 +885,7 @@ impl App {
             let (w, h) = self.tamanho();
             (self.pref.largura, self.pref.altura) = (w as i32, h as i32);
         }
-        let _ = guardado::gravar_preferencias(&self.pastas, &self.pref);
+        self.guardar_preferencias();
         self.acabou = true;
     }
 
@@ -780,7 +902,7 @@ impl App {
         // Na página, o campo imita o papel
         let papel = matches!(uso, Uso::Escrever { .. } | Uso::Preencher { .. });
         let t = self.tela.tema;
-        let (fundo, letra) = if papel { (0xFFFFFF, if matches!(uso, Uso::Escrever { .. }) { CORES[self.cores[2]].1 } else { 0 }) } else { (t.cartao, t.texto) };
+        let (fundo, letra) = if papel { (0xFFFFFF, if matches!(uso, Uso::Escrever { .. }) { CORES[self.cores[2]].1 } else { 0 }) } else { (t.controle, t.texto) };
         self.campo.set_color(cor(fundo));
         self.campo.set_text_color(cor(letra));
         self.campo.set_cursor_color(cor(letra));
@@ -1091,7 +1213,7 @@ impl App {
         let h = self.tamanho().1;
         if let Some(b) = self.bancada() {
             // Perto da borda, a lista rola
-            let d = if y > h - 40.0 { 16.0 } else if y < 190.0 { -16.0 } else { 0.0 };
+            let d = if y > h - 40.0 { 16.0 } else if y < 170.0 { -16.0 } else { 0.0 };
             b.rolagem = (b.rolagem + d).clamp(0.0, b.maximo.0);
         }
         true
@@ -1190,11 +1312,6 @@ impl App {
                 b.renomeou(r);
                 self.recentes_mudaram(&antes, &agora);
             }
-            Novidade::Previa(p, i) => {
-                if b.itens.first().is_some_and(|x| x.caminho == p) {
-                    b.previa = Some((p, i.as_ref().and_then(para_tela)));
-                }
-            }
             Novidade::Dentro(de, l) => b.leu(&de, l),
             Novidade::Acabou => {
                 let resumo = b.resumo();
@@ -1226,31 +1343,19 @@ impl App {
         }
     }
 
-    /// Começa o que a ferramenta da frente precisa para se mostrar: prévia, dados dos arquivos e páginas.
+    /// Começa o que a ferramenta da frente precisa para se mostrar: dados dos arquivos e páginas.
     fn arrumar_bancada(&mut self) {
         let Lugar::Bancada(q) = self.lugar else { return };
         let (esc, h) = (self.tela.esc, self.tamanho().1);
         let Some(b) = self.bancadas.get_mut(&q) else { return };
-        let ao_lado = |s: Sender<(Qual, Novidade)>, f: Box<dyn FnOnce() -> Novidade + Send>| {
-            let _ = std::thread::Builder::new().name("previa".into()).stack_size(32 << 20).spawn(move || {
-                let _ = s.send((q, f()));
-                app::awake();
-            });
-        };
-        if q == Qual::Converter
-            && let Some(p) = b.itens.first().map(|i| i.caminho.clone())
-            && b.previa.as_ref().is_none_or(|x| x.0 != p)
-        {
-            b.previa = Some((p.clone(), None));
-            ao_lado(self.contar.clone(), Box::new(move || Novidade::Previa(p.clone(), bancada::previa(&p, 144.0 * esc))));
-        }
         if b.falta_ler() && !b.lendo {
             b.lendo = true;
-            let l = b.caminhos();
-            ao_lado(self.contar.clone(), Box::new(move || {
+            let (l, s) = (b.caminhos(), self.contar.clone());
+            let _ = std::thread::Builder::new().name("dentro".into()).stack_size(32 << 20).spawn(move || {
                 let r = bancada::ler_dentro(&l);
-                Novidade::Dentro(l, r)
-            }));
+                let _ = s.send((q, Novidade::Dentro(l, r)));
+                app::awake();
+            });
         }
         if let Some(a) = b.folhas.as_mut().filter(|a| a.fase == Fase::Pronta) {
             let vistas: Vec<usize> = b.celulas.iter().enumerate().filter(|(_, c)| c.pe() > 100.0 && c.y < h + 100.0).map(|x| x.0).collect();
@@ -1396,7 +1501,7 @@ impl App {
             Tocado::Campo(Campo::Texto { valor, multilinha }) => self.digitar(Uso::Preencher { pagina, x, y, varias: multilinha }, &valor),
             Tocado::Campo(Campo::Escolha { opcoes, valor }) => {
                 let itens = opcoes.into_iter().map(|o| (o.clone(), o == valor, Acao::Opcao { pagina, x, y, valor: o })).collect();
-                self.lista = Some(Lista { x: self.mouse.0, y: self.mouse.1, itens, rolagem: 0.0 });
+                self.lista = Some(Lista { x: self.mouse.0, y: self.mouse.1, direita: false, itens, rolagem: 0.0 });
             }
             Tocado::Anotacao { indice, area } => {
                 if let Some(a) = self.aba() {
@@ -1417,6 +1522,19 @@ impl App {
     /// As áreas que recebem cliques: com algo por cima, só as de cima.
     pub fn vivas(&self) -> &[Area] {
         &self.areas[if self.coberto() { self.base.min(self.areas.len()) } else { 0 }..]
+    }
+
+    /// As áreas por onde o Tab anda. Os botões da janela ficam de fora, como em todo programa.
+    pub fn focaveis(&self) -> impl Iterator<Item = &Area> {
+        self.vivas().iter().filter(|a| !matches!(a.acao, Acao::Nada | Acao::Janela(_)))
+    }
+
+    /// Abre uma lista embaixo do botão que faz [acao], alinhada com a direita dele.
+    fn abrir_lista(&mut self, acao: &Acao, itens: Vec<(String, bool, Acao)>) {
+        let (x, y) = self.areas.iter().rfind(|a| a.acao == *acao).map_or(self.mouse, |a| (a.r.dir(), a.r.pe() + 4.0));
+        // Pelo teclado, a lista já abre com um item marcado
+        self.foco = self.foco.map(|_| 0);
+        self.lista = Some(Lista { x, y, direita: true, itens, rolagem: 0.0 });
     }
 
     fn sobre_flutuante(&self) -> bool {
@@ -1453,7 +1571,7 @@ impl App {
                 ("Converter…".into(), false, Acao::Levar(Qual::Converter, p.clone())),
                 ("Tirar dos recentes".into(), false, Acao::TirarRecente(p)),
             ];
-            self.lista = Some(Lista { x, y, itens, rolagem: 0.0 });
+            self.lista = Some(Lista { x, y, direita: false, itens, rolagem: 0.0 });
             return None;
         }
         // O botão do meio fecha a aba, como no navegador
@@ -1462,6 +1580,12 @@ impl App {
             && let Some(Acao::Ir(Lugar::Documento(id))) = self.area_em(x, y).map(|i| self.areas[i].acao.clone())
         {
             return Some(Acao::FecharAba(id));
+        }
+        if botao == 1 && !self.coberto() && self.no_trilho(x, y) {
+            self.largar_campo(true);
+            self.arraste = Some(Arraste::Zoom);
+            self.moveu(x, y);
+            return None;
         }
         if botao == 1
             && let Some(i) = self.area_em(x, y)
@@ -1542,7 +1666,7 @@ impl App {
             if a.selecao.is_some() {
                 itens.insert(0, ("Copiar".into(), false, Acao::Copiar));
             }
-            self.lista = Some(Lista { x, y, itens, rolagem: 0.0 });
+            self.lista = Some(Lista { x, y, direita: false, itens, rolagem: 0.0 });
             return None;
         }
         match a.ferramenta {
@@ -1573,6 +1697,10 @@ impl App {
         None
     }
 
+    fn no_trilho(&self, x: f32, y: f32) -> bool {
+        self.trilho.is_some_and(|t| r(t.x - 8.0, t.cy() - 12.0, t.w + 16.0, 24.0).tem(x, y))
+    }
+
     fn moveu(&mut self, x: f32, y: f32) {
         let antes = self.area_em(self.mouse.0, self.mouse.1);
         self.mouse = (x, y);
@@ -1599,6 +1727,7 @@ impl App {
             self.arraste = arraste;
             return;
         }
+        let trilho = self.trilho;
         let Some(a) = self.folhas() else { return };
         // Chegar perto da borda rola a página
         if matches!(arraste, Some(Arraste::Selecao { .. } | Arraste::Tarja { .. })) {
@@ -1653,6 +1782,13 @@ impl App {
                     let (_, _, h) = a.disposicao(&v, duas);
                     a.rolagem.1 = (y - *folga - v.y) / (v.h - b.h).max(1.0) * (h - v.h);
                     a.limitar(&v, duas);
+                }
+            }
+            Some(Arraste::Zoom) => {
+                if let Some(t) = trilho {
+                    let k = (x - t.x) / t.w;
+                    // O meio do trilho é 100%, e segura o controle quando ele passa perto
+                    a.mudar_zoom(if (k - 0.5).abs() < 0.03 { 1.0 } else { para_zoom(k) }, &v, duas, v.cx(), v.y + v.h * 0.35);
                 }
             }
             Some(Arraste::Posta { dx, dy }) => {
@@ -1741,8 +1877,8 @@ impl App {
         let (v, duas) = (self.vista(), self.pref.duas);
         let c = match area.map(|i| &self.areas[i].acao) {
             Some(Acao::Digitar(_)) => Cursor::Insert,
-            Some(Acao::Nada) => Cursor::Default,
-            Some(_) => Cursor::Hand,
+            // A mão é só dos links do documento, como no resto do Windows
+            Some(_) => Cursor::Default,
             None if self.coberto() || !v.tem(x, y) => Cursor::Default,
             None => match self.folhas() {
                 None => Cursor::Default,
@@ -1786,7 +1922,7 @@ impl App {
         if let Lugar::Bancada(_) = self.lugar {
             return self.rolar_bancada(x, dy * 60.0);
         }
-        if matches!(self.lugar, Lugar::Recentes | Lugar::Sobre | Lugar::Ferramentas) {
+        if matches!(self.lugar, Lugar::Recentes | Lugar::Configuracoes | Lugar::Ferramentas) {
             let max = (self.altura - self.tamanho().1).max(0.0);
             self.rolagem = (self.rolagem + dy * 60.0).clamp(0.0, max);
             return;
@@ -1845,8 +1981,10 @@ impl App {
         let letra = k.to_char().map(|c| c.to_ascii_lowercase());
         // As teclas do teclado numérico têm a letra somada a 0xff80
         let numerico = (0xff80..0xffbe).contains(&k.bits()).then(|| (k.bits() - 0xff80) as u8 as char);
-        if k == Key::Tab && !ctrl {
-            let n = self.vivas().iter().filter(|a| a.acao != Acao::Nada).count();
+        let na_lista = self.lista.is_some() && matches!(k, Key::Up | Key::Down);
+        if (k == Key::Tab || na_lista) && !ctrl {
+            let shift = shift || k == Key::Up;
+            let n = self.focaveis().count();
             if n > 0 {
                 let passo = if shift { n - 1 } else { 1 };
                 self.foco = Some(self.foco.map_or(if shift { n - 1 } else { 0 }, |f| (f + passo) % n));
@@ -1854,7 +1992,7 @@ impl App {
             return None;
         }
         if let (Some(f), Key::Enter | Key::KPEnter) = (self.foco, k) {
-            return self.vivas().iter().filter(|a| a.acao != Acao::Nada).nth(f).map(|a| a.acao.clone());
+            return self.focaveis().nth(f).map(|a| a.acao.clone());
         }
         if k == Key::Escape {
             return Some(Acao::Voltar);
@@ -1900,7 +2038,7 @@ impl App {
         if let (Lugar::Bancada(_), Key::Delete) = (self.lugar, k) {
             return Some(Acao::Mudar(Mudar::ApagarPagina));
         }
-        if matches!(self.lugar, Lugar::Recentes | Lugar::Ferramentas | Lugar::Bancada(_)) {
+        if matches!(self.lugar, Lugar::Recentes | Lugar::Configuracoes | Lugar::Ferramentas | Lugar::Bancada(_)) {
             let max = (self.altura - self.tamanho().1).max(0.0);
             let passo = match k {
                 Key::Down => 60.0,
@@ -1987,10 +2125,6 @@ impl App {
     fn acertar_rolagem(&mut self) {
         let (v, duas) = (self.vista(), self.pref.duas);
         if let Some(a) = self.folhas() {
-            // Aparecer uma barra por cima da primeira página empurra a página
-            if a.rolagem.1 <= 0.0 && (a.ferramenta.is_some() || a.busca.aberta || a.posta.is_some()) {
-                a.rolagem.1 = -52.0;
-            }
             a.limitar(&v, duas);
         }
         self.sujo = true;
@@ -2016,7 +2150,6 @@ impl App {
 
     fn mais(&mut self) {
         let Pref { painel, duas, noturno } = Pref { painel: self.pref.painel, duas: self.pref.duas, noturno: self.pref.noturno };
-        let (w, _) = self.tamanho();
         let Some(a) = self.aba() else { return };
         let mut l: Vec<(String, bool, Acao)> = Vec::new();
         let mut por = |t: &str, m: bool, a: Acao| l.push((t.into(), m, a));
@@ -2039,7 +2172,7 @@ impl App {
         por("Imprimir…\tCtrl+P", false, Acao::Imprimir);
         por("Converter…", false, Acao::Levar(Qual::Converter, a.caminho.clone()));
         por("Abrir a pasta do arquivo", false, Acao::AbrirPasta);
-        self.lista = Some(Lista { x: w - 300.0, y: 100.0, itens: l, rolagem: 0.0 });
+        self.abrir_lista(&Acao::Mais, l);
     }
 
     /// As ações que não abrem um diálogo do Windows.
@@ -2324,7 +2457,7 @@ impl App {
                     ("Mesma pasta de cada original".to_string(), !outra, Acao::Destino(false)),
                     ("Escolher outra pasta…".into(), outra, Acao::Destino(true)),
                 ];
-                self.lista = Some(Lista { x: self.mouse.0 - 260.0, y: self.mouse.1 + 14.0, itens, rolagem: 0.0 });
+                self.abrir_lista(&Acao::TrocarDestino, itens);
             }
             Acao::Destino(false) => {
                 if let Some(b) = self.bancada() {
@@ -2378,6 +2511,25 @@ impl App {
                     self.abrir(&p);
                 }
             }
+            Acao::Janela(b) => win::botao(self.janela.raw_handle() as _, b),
+            Acao::EscolherTema => {
+                let l = [Escolha::Claro, Escolha::Escuro, Escolha::Windows];
+                let itens = l.into_iter().map(|e| (crate::pintura::nome_do_tema(e).to_string(), e == self.pref.tema, Acao::Tema(e))).collect();
+                self.abrir_lista(&Acao::EscolherTema, itens);
+            }
+            Acao::Tema(e) => {
+                self.pref.tema = e;
+                self.guardar_preferencias();
+            }
+            Acao::Mica => {
+                self.pref.mica = Some(!self.quer_mica());
+                self.guardar_preferencias();
+                self.vestir_moldura();
+            }
+            Acao::Destaque => {
+                self.pref.destaque = !self.pref.destaque;
+                self.guardar_preferencias();
+            }
             Acao::Acrescentar | Acao::PastaInteira | Acao::Destino(true) => {}
             Acao::Nada | Acao::Escolher | Acao::SalvarComo | Acao::TarjarEm | Acao::Imprimir | Acao::AssinaturaImagem => {}
         }
@@ -2402,6 +2554,7 @@ impl App {
         let (v, duas, esc) = (self.vista(), self.pref.duas, self.tela.esc);
         let (mesa, painel) = (self.mesa(), self.pref.painel);
         if let Some(a) = self.folhas() {
+            a.acompanhar(mesa.y);
             if a.zoom == 0.0 {
                 a.zoom = 1.0;
                 a.zoom = a.ajuste(&v, duas, false).min(1.0);
