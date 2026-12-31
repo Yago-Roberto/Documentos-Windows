@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'claude/**']
     tags: ['v*']
   pull_request:
 
@@ -117,10 +117,39 @@ jobs:
           name: fotos
           path: ${{ runner.temp }}/fotos
 
+  aparencia:
+    # O Mica só existe do Windows 11 22H2 em diante, e o Windows Server 2025 é o único daqui que tem
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: Documentos-Windows-portatil
+          path: pacote
+      - name: Fotografar a janela na tela, com o Mica
+        shell: pwsh
+        run: ./scripts/fotografar-janela.ps1 "$PWD/pacote/Documentos/documentos.exe" "$env:RUNNER_TEMP/fotos"
+      - name: Autoteste da janela
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $env:DOCUMENTOS_AUTOTESTE = "1"
+          $p = Start-Process -FilePath "$PWD/pacote/Documentos/documentos.exe" -Wait -PassThru -NoNewWindow -RedirectStandardOutput saida.txt -RedirectStandardError erros.txt
+          Get-Content -Encoding utf8 saida.txt, erros.txt
+          if (-not (Select-String -Path saida.txt -Pattern "AUTOTESTE: tudo certo" -Quiet)) { Write-Error "o autoteste não chegou ao fim"; exit 1 }
+          exit $p.ExitCode
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fotos-com-mica
+          path: ${{ runner.temp }}/fotos
+
   publicar:
     # Só numa tag de versão, e só depois de tudo provado nos dois sistemas
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows]
+    needs: [linux, windows, aparencia]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
