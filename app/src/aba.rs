@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Yago Roberto Reis Costa
 //! Um documento aberto: onde cada página fica, o que já foi desenhado e o que está selecionado.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -10,9 +10,13 @@ use fltk::image::RgbImage;
 use fltk::text::TextBuffer;
 use nucleo::Imagem;
 use nucleo::arquivo::nome;
+use nucleo::comentarios::{Comentario, Forma};
+use nucleo::medidas::{Medida, Tipo};
 use nucleo::pdf::{Acerto, ItemSumario};
 
+use crate::comparacao::Comparacao;
 use crate::bancada::Qual;
+use crate::medir::Medindo;
 use crate::motor::{Conteudo, Motor, Pedido, Querer, Situacao};
 use crate::tela::{R, r};
 
@@ -38,9 +42,16 @@ pub enum Fase {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ferramenta {
     Marcar,
+    Sublinhar,
+    Riscar,
+    Nota,
+    Forma(Forma),
     Caneta,
     Texto,
     Tarjar,
+    Numerar,
+    Cortar,
+    Medir(Tipo),
 }
 
 pub struct Desenhada {
@@ -80,6 +91,8 @@ pub struct Aba {
     pub zoom: f32,
     pub rolagem: (f32, f32),
     pub rolagem_painel: f32,
+    /// Onde o alto da área das páginas estava no último desenho.
+    pub alto: f32,
     pub folhas: HashMap<usize, Desenhada>,
     pub detalhe: Option<(usize, [i32; 4], Desenhada)>,
     pub minis: HashMap<usize, Desenhada>,
@@ -89,6 +102,22 @@ pub struct Aba {
     pub busca: Busca,
     pub ferramenta: Option<Ferramenta>,
     pub tarjas: Vec<(usize, R)>,
+    /// As páginas escolhidas nas miniaturas, e a de onde o Shift conta.
+    pub escolhidas: BTreeSet<usize>,
+    pub ancora: usize,
+    /// A parte da página que o corte deixa.
+    pub corte: Option<(usize, R)>,
+    pub medidas: Vec<Medida>,
+    pub comentarios: Vec<Comentario>,
+    /// A lista de comentários está aberta.
+    pub lateral: bool,
+    pub rolagem_lateral: f32,
+    pub medindo: Medindo,
+    pub comparacao: Option<Comparacao>,
+    /// Quantas vezes o real é maior que o papel. Sem escolher, as medidas são as do papel.
+    pub escala: Option<f32>,
+    /// Os traços do desenho de cada página, ou nada se eles ainda não chegaram.
+    pub linhas: HashMap<usize, Option<Vec<[f32; 4]>>>,
     pub posta: Option<Posta>,
     /// Anotação tocada: página, número e lugar.
     pub anotacao: Option<(usize, usize, R)>,
@@ -115,6 +144,7 @@ impl Aba {
             zoom: 0.0,
             rolagem: (0.0, 0.0),
             rolagem_painel: 0.0,
+            alto: 0.0,
             folhas: HashMap::new(),
             detalhe: None,
             minis: HashMap::new(),
@@ -124,6 +154,17 @@ impl Aba {
             busca: Busca::default(),
             ferramenta: None,
             tarjas: Vec::new(),
+            escolhidas: BTreeSet::new(),
+            ancora: 0,
+            corte: None,
+            medidas: Vec::new(),
+            comentarios: Vec::new(),
+            lateral: false,
+            rolagem_lateral: 0.0,
+            medindo: Medindo::default(),
+            comparacao: None,
+            escala: None,
+            linhas: HashMap::new(),
             posta: None,
             anotacao: None,
             texto: None,
@@ -148,6 +189,13 @@ impl Aba {
         self.folhas.clear();
         self.minis.clear();
         self.detalhe = None;
+    }
+
+    pub fn esquecer_conteudos(&mut self) {
+        self.conteudos.clear();
+        self.linhas.clear();
+        self.largar_medida();
+        self.pedidos.clear();
     }
 
     // ---------- Onde cada página fica ----------
@@ -193,10 +241,16 @@ impl Aba {
 
     pub fn limitar(&mut self, vista: &R, duas: bool) {
         let (_, w, h) = self.disposicao(vista, duas);
-        // A barra da ferramenta fica por cima: deixa puxar a primeira página para baixo dela
-        let cima = if self.ferramenta.is_some() || self.posta.is_some() || self.busca.aberta { -52.0 } else { 0.0 };
         self.rolagem.0 = self.rolagem.0.clamp(0.0, (w - vista.w).max(0.0));
-        self.rolagem.1 = self.rolagem.1.clamp(cima, (h - vista.h).max(cima));
+        self.rolagem.1 = self.rolagem.1.clamp(0.0, (h - vista.h).max(0.0));
+    }
+
+    /// A linha de opções empurra a área das páginas para [alto]: o que a pessoa vê fica onde estava.
+    pub fn acompanhar(&mut self, alto: f32) {
+        if self.alto > 0.0 && self.rolagem.1 > 0.0 {
+            self.rolagem.1 = (self.rolagem.1 + alto - self.alto).max(0.0);
+        }
+        self.alto = alto;
     }
 
     /// Zoom em que a página atual ocupa a largura, ou cabe inteira.
@@ -310,8 +364,9 @@ impl Aba {
             self.folhas.retain(|i, _| perto.contains(i));
         }
         for i in minis {
-            if !self.minis.get(i).is_some_and(|d| d.versao == versao) {
-                l.push(Querer::Miniatura { pagina: *i, escala: LARGURA_MINI * esc / self.tamanhos[*i].0 });
+            let escala = LARGURA_MINI * esc / self.tamanhos[*i].0;
+            if !self.minis.get(i).is_some_and(|d| d.versao == versao && (d.escala - escala).abs() < 1e-3) {
+                l.push(Querer::Miniatura { pagina: *i, escala });
             }
         }
         for (i, _) in &v {

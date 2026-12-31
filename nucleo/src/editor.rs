@@ -6,7 +6,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 use mupdf::pdf::{Encryption, PdfAnnotationType, PdfDocument, PdfObject, WidgetType};
-use mupdf::{Image, Point, Quad, Rect};
+use mupdf::{Image, Point, Rect};
 
 use crate::gravar::{Marca, novo, substituir};
 use crate::pdf::{caminho, letras, opcoes};
@@ -28,6 +28,8 @@ pub enum Campo {
 /// Uma mudança feita. O [id] diz se o documento está como foi salvo.
 struct Passo {
     id: u64,
+    /// Mudou o número, a ordem ou o tamanho das páginas.
+    folhas: bool,
     tarja: Option<(usize, Rect, String)>,
 }
 
@@ -39,6 +41,8 @@ pub struct Editor {
     valem: usize,
     ultimo: u64,
     salvo: u64,
+    /// As páginas mudaram desde a última pergunta.
+    folhas_mudaram: bool,
     pub caminho: PathBuf,
     marca: Marca,
 }
@@ -69,10 +73,28 @@ impl Editor {
             return Err(Erro::NaoAbre("ele não tem nenhuma página".into()));
         }
         doc.enable_journal()?;
-        Ok(Editor { doc, senha: senha.into(), passos: Vec::new(), valem: 0, ultimo: 0, salvo: 0, caminho: p.into(), marca: Marca::de(p) })
+        Ok(Editor { doc, senha: senha.into(), passos: Vec::new(), valem: 0, ultimo: 0, salvo: 0, folhas_mudaram: false, caminho: p.into(), marca: Marca::de(p) })
     }
 
-    fn operacao<T>(
+    /// Uma operação que mexe nas páginas em si. Uma tarja guarda o número da página dela, por isso as duas não se misturam.
+    pub(crate) fn operacao_nas_folhas(&mut self, nome: &str, f: impl FnOnce(&mut PdfDocument) -> Result<(), Erro>) -> Result<(), Erro> {
+        if self.tem_tarja() {
+            return aviso("Salve o documento tarjado antes de mudar as páginas.");
+        }
+        self.operacao(nome, None, f)?;
+        if let Some(p) = self.passos.last_mut() {
+            p.folhas = true;
+        }
+        self.folhas_mudaram = true;
+        Ok(())
+    }
+
+    /// Se o número, a ordem ou o tamanho das páginas mudou desde a última vez que se perguntou.
+    pub fn folhas_mudaram(&mut self) -> bool {
+        std::mem::take(&mut self.folhas_mudaram)
+    }
+
+    pub(crate) fn operacao<T>(
         &mut self,
         nome: &str,
         tarja: Option<(usize, Rect, String)>,
@@ -84,7 +106,7 @@ impl Editor {
                 self.doc.end_operation()?;
                 self.passos.truncate(self.valem);
                 self.ultimo += 1;
-                self.passos.push(Passo { id: self.ultimo, tarja });
+                self.passos.push(Passo { id: self.ultimo, folhas: false, tarja });
                 self.valem += 1;
                 Ok(r)
             }
@@ -97,19 +119,7 @@ impl Editor {
 
     /// Marca os trechos de linha dados pelos cantos, na ordem de [`crate::selecao::Letra::cantos`].
     pub fn marcar(&mut self, pagina: usize, faixas: &[[f32; 8]], cor: Cor) -> Result<(), Erro> {
-        if faixas.is_empty() {
-            return Ok(());
-        }
-        let ponto = |f: &[f32; 8], i: usize| Point::new(f[i], f[i + 1]);
-        let quads: Vec<Quad> = faixas.iter().map(|f| Quad::new(ponto(f, 0), ponto(f, 2), ponto(f, 4), ponto(f, 6))).collect();
-        self.operacao("Marcar", None, |d| {
-            let mut p = d.load_pdf_page(pagina as i32)?;
-            let mut a = p.add_highlight_annotation(quads)?;
-            a.set_color(rgb(cor))?;
-            a.update()?;
-            p.update()?;
-            Ok(())
-        })
+        self.tracar(pagina, crate::comentarios::Traco::Marcar, faixas, cor)
     }
 
     pub fn tinta(&mut self, pagina: usize, tracos: &[Vec<(f32, f32)>], cor: Cor, espessura: f32, opacidade: f32) -> Result<(), Erro> {
@@ -335,6 +345,7 @@ impl Editor {
         if self.pode_desfazer() {
             self.doc.undo()?;
             self.valem -= 1;
+            self.folhas_mudaram |= self.passos[self.valem].folhas;
         }
         Ok(())
     }
@@ -342,6 +353,7 @@ impl Editor {
     pub fn refazer(&mut self) -> Result<(), Erro> {
         if self.pode_refazer() {
             self.doc.redo()?;
+            self.folhas_mudaram |= self.passos[self.valem].folhas;
             self.valem += 1;
         }
         Ok(())
@@ -361,17 +373,22 @@ impl Editor {
         Marca::de(&self.caminho) != self.marca
     }
 
-    /// Grava o documento como está. O que está aberto não muda, para desfazer continuar valendo: a limpeza é feita numa cópia.
-    fn gravar(&self, saida: &Path, sem_senha: bool) -> Result<(), Erro> {
+    /// O documento como está agora, solto do que está aberto e do desfazer.
+    pub(crate) fn copia(&self) -> Result<PdfDocument, Erro> {
         let mut b = Vec::new();
         let mut o = opcoes();
         o.set_garbage_level(0);
         self.doc.write_to_with_options(&mut b, o)?;
         let mut c = PdfDocument::from_copied_bytes(&b)?;
-        drop(b);
         if c.needs_password()? && !c.authenticate(&self.senha)? {
             return aviso("Não foi possível preparar o arquivo.");
         }
+        Ok(c)
+    }
+
+    /// Grava o documento como está. O que está aberto não muda, para desfazer continuar valendo: a limpeza é feita numa cópia.
+    fn gravar(&self, saida: &Path, sem_senha: bool) -> Result<(), Erro> {
+        let c = self.copia()?;
         if self.tem_tarja() {
             tarja::limpar_documento(&c, &self.tarjas().map(|t| t.2.clone()).collect::<Vec<_>>())?;
         }
@@ -426,7 +443,7 @@ impl Editor {
     }
 }
 
-fn rgb(c: Cor) -> mupdf::color::AnnotationColor {
+pub(crate) fn rgb(c: Cor) -> mupdf::color::AnnotationColor {
     mupdf::color::AnnotationColor::Rgb { red: c[0], green: c[1], blue: c[2] }
 }
 

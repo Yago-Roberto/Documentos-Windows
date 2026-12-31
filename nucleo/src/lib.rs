@@ -4,15 +4,21 @@
 
 pub mod arquivo;
 pub mod assinatura;
+pub mod comentarios;
+pub mod comparar;
 pub mod conv;
 pub mod conversor;
 pub mod editor;
+pub mod escrita;
 pub mod extrair;
 pub mod ferramentas;
+pub mod folhas;
 pub mod foto;
 pub mod gravar;
 pub mod imagem;
 pub mod leitor;
+pub mod limpeza;
+pub mod medidas;
 pub mod metadados;
 pub mod ocr;
 pub mod pdf;

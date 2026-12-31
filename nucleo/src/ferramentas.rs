@@ -18,7 +18,7 @@ fn seguir(p: &mut Progresso, i: usize, n: usize) -> Result<(), Erro> {
     if p(i, n) { Ok(()) } else { Err(Erro::Cancelado) }
 }
 
-fn salvar(d: &PdfDocument, destino: &Path) -> Result<PathBuf, Erro> {
+pub(crate) fn salvar(d: &PdfDocument, destino: &Path) -> Result<PathBuf, Erro> {
     novo(destino, |t| Ok(d.save_with_options(caminho(t)?, opcoes())?))
 }
 
@@ -44,7 +44,7 @@ pub fn ler_intervalos(t: &str, total: usize) -> Option<Vec<usize>> {
 
 /// Deixa o PDF pronto para dar páginas a outro: as anotações e os campos viram desenho, porque a cópia de página só leva o
 /// que está desenhado.
-fn abrir_para_copiar(p: &Path) -> Result<PdfDocument, Erro> {
+pub(crate) fn abrir_para_copiar(p: &Path) -> Result<PdfDocument, Erro> {
     let mut d = abrir_como_pdf(p)?;
     d.bake(true, true)?;
     Ok(d)
@@ -52,6 +52,12 @@ fn abrir_para_copiar(p: &Path) -> Result<PdfDocument, Erro> {
 
 /// Copia uma página para o fim de [saida], com os links para a internet. O [mapa] evita repetir fontes e figuras.
 fn copiar(saida: &mut PdfDocument, mapa: &mut PdfGraftMap, de: &PdfDocument, pagina: usize) -> Result<(), Erro> {
+    let fim = saida.page_count()?;
+    copiar_para(saida, mapa, de, pagina, fim)
+}
+
+/// Como [`copiar`], pondo a página no lugar [onde].
+pub(crate) fn copiar_para(saida: &mut PdfDocument, mapa: &mut PdfGraftMap, de: &PdfDocument, pagina: usize, onde: i32) -> Result<(), Erro> {
     let o = de.find_page(pagina as i32)?;
     let mut nova = saida.new_dict()?;
     nova.dict_put("Type", PdfObject::new_name("Page")?)?;
@@ -77,7 +83,7 @@ fn copiar(saida: &mut PdfDocument, mapa: &mut PdfGraftMap, de: &PdfDocument, pag
         nova.dict_put("Annots", links)?;
     }
     let r = saida.add_object(&nova)?;
-    saida.insert_page(saida.page_count()?, &r)?;
+    saida.insert_page(onde, &r)?;
     Ok(())
 }
 
@@ -119,7 +125,7 @@ pub fn extrair(origem: &Path, paginas: &[usize], destino: &Path) -> Result<PathB
     salvar(&saida, destino)
 }
 
-fn conferir(d: &PdfDocument, paginas: &[usize]) -> Result<(), Erro> {
+pub(crate) fn conferir(d: &PdfDocument, paginas: &[usize]) -> Result<(), Erro> {
     let n = d.page_count()? as usize;
     if paginas.is_empty() || paginas.iter().any(|p| *p >= n) {
         return aviso(format!("Escolha páginas de 1 a {n}."));
@@ -147,12 +153,18 @@ pub fn separar(origem: &Path, pasta: &Path, nome: &str, mut progresso: Progresso
 /// Anotações, formulário e sumário continuam funcionando, e nada das páginas tiradas fica no arquivo.
 pub fn organizar(origem: &Path, ordem: &[usize], giros: &[(usize, i32)], destino: &Path) -> Result<PathBuf, Erro> {
     let mut d = abrir_como_pdf(origem)?;
-    conferir(&d, ordem)?;
+    arrumar(&mut d, ordem, giros)?;
+    salvar(&d, destino)
+}
+
+/// O trabalho de [`organizar`], num documento aberto.
+pub(crate) fn arrumar(d: &mut PdfDocument, ordem: &[usize], giros: &[(usize, i32)]) -> Result<(), Erro> {
+    conferir(d, ordem)?;
     if ordem.iter().collect::<HashSet<_>>().len() != ordem.len() {
         return aviso("Há uma página repetida.");
     }
     for (p, graus) in giros {
-        conferir(&d, &[*p])?;
+        conferir(d, &[*p])?;
         let mut pg = d.load_pdf_page(*p as i32)?;
         let atual = pg.rotation()?;
         pg.set_rotation((atual + graus).rem_euclid(360))?;
@@ -205,9 +217,11 @@ pub fn organizar(origem: &Path, ordem: &[usize], giros: &[(usize, i32)], destino
         }
     }
     if !saem.is_empty() && !sumario.is_empty() {
+        // O MuPDF apagaria os títulos antigos sem anotar no diário, e desfazer não os traria de volta. Soltos, a gravação os tira
+        d.catalog()?.dict_delete("Outlines")?;
         d.set_outlines(&vivos(sumario, ordem))?;
     }
-    salvar(&d, destino)
+    Ok(())
 }
 
 /// Os itens do sumário que ainda levam a algum lugar, com o número novo da página.
@@ -308,6 +322,23 @@ pub(crate) fn album(
     }
     Ok(d)
 }
+
+/// Um PDF novo com [quantas] páginas vazias de [tamanho] pontos.
+pub fn em_branco(tamanho: (f32, f32), quantas: usize, destino: &Path) -> Result<PathBuf, Erro> {
+    if !(1..=EM_BRANCO).contains(&quantas) {
+        return aviso(format!("Escolha de 1 a {EM_BRANCO} páginas."));
+    }
+    let mut d = PdfDocument::new();
+    for i in 0..quantas {
+        let p = d.new_object_from_str(&format!("<</Type/Page/MediaBox[0 0 {:.3} {:.3}]/Resources<<>>>>", tamanho.0, tamanho.1))?;
+        let p = d.add_object(&p)?;
+        d.insert_page(i as i32, &p)?;
+    }
+    salvar(&d, destino)
+}
+
+/// O máximo de páginas de um PDF em branco.
+pub const EM_BRANCO: usize = 500;
 
 fn abrir_original(p: &Path) -> Result<PdfDocument, Erro> {
     let d = Document::open(caminho(p)?).map_err(|e| Erro::NaoAbre(e.to_string()))?;
