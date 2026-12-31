@@ -13,8 +13,18 @@ Add-Type -Namespace W -Name U -MemberDefinition @"
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, System.IntPtr e);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfoW(uint a, uint b, string c, uint d);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr SendMessageTimeoutW(System.IntPtr h, uint m, System.IntPtr w, string l, uint f, uint t, ref System.IntPtr r);
 "@
 [W.U]::SetProcessDPIAware() | Out-Null
+# Um papel de parede forte, para ver a cor dele no Mica
+$papel = "$env:RUNNER_TEMP/papel.bmp"
+$b = New-Object System.Drawing.Bitmap 1920, 1080
+[System.Drawing.Graphics]::FromImage($b).Clear([System.Drawing.Color]::OrangeRed)
+$b.Save($papel, [System.Drawing.Imaging.ImageFormat]::Bmp)
+[W.U]::SystemParametersInfoW(20, 0, $papel, 3) | Out-Null
+$fim = [IntPtr]::Zero
+[W.U]::SendMessageTimeoutW([IntPtr]0xFFFF, 0x1A, [IntPtr]::Zero, "ImmersiveColorSet", 2, 2000, [ref]$fim) | Out-Null
 "Windows: $([Environment]::OSVersion.Version); tela: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
 # A cor azul de fábrica, que o servidor não traz
 $cor = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"
@@ -44,10 +54,11 @@ function Clicar($x, $y) {
   Start-Sleep 1
 }
 
+$erros = @()
 foreach ($tema in "claro", "escuro") {
   $dados = "$env:RUNNER_TEMP/dados $tema"
-  New-Item -ItemType Directory -Force $dados | Out-Null
-  Set-Content -Encoding utf8NoBOM "$dados/preferencias.txt" "tema=$tema`nmica=sim`nlargura=1280`naltura=800"
+  New-Item -ItemType Directory -Force "$dados/dados" | Out-Null
+  Set-Content -Encoding utf8NoBOM "$dados/dados/preferencias.txt" "tema=$tema`nmica=sim`nlargura=1280`naltura=800"
   $env:DOCUMENTOS_DADOS = $dados
   $p = Start-Process -FilePath $exe -ArgumentList "`"$pdf`"" -PassThru
   Start-Sleep 5
@@ -68,6 +79,16 @@ foreach ($tema in "claro", "escuro") {
     "IMAGEM $nome $tema"
     [Convert]::ToBase64String($m.ToArray(), "InsertLineBreaks")
     "FIM"
+    "fundo: $($b.GetPixel(600, 20)), menu: $($b.GetPixel(100, 400))"
+    # O botão de minimizar é um traço só. Com dois, o Windows está desenhando os botões dele atrás dos nossos
+    $tracos = 0; $antes = $false; $fundo = $b.GetPixel($b.Width - 140, 12)
+    for ($y = 4; $y -lt 38; $y++) {
+      $c = $b.GetPixel($b.Width - 123, $y)
+      $agora = [Math]::Abs($c.R - $fundo.R) + [Math]::Abs($c.G - $fundo.G) + [Math]::Abs($c.B - $fundo.B) -gt 90
+      if ($agora -and -not $antes) { $tracos++ }
+      $antes = $agora
+    }
+    if ($tracos -ne 1) { $script:erros += "$nome $tema`: o botão de minimizar tem $tracos traços" }
   }
   Start-Sleep 1
   Fotografar "1 documento"
@@ -84,5 +105,13 @@ foreach ($tema in "claro", "escuro") {
   Fotografar "5 ferramentas"
   Clicar ($r[0] + 30) ($r[1] + 146)
   Fotografar "6 conversor"
-  Stop-Process -Id $p.Id
+  # O menu da janela, e o Alt+F4, que tem de fechar o programa
+  [System.Windows.Forms.SendKeys]::SendWait("% ")
+  Start-Sleep 1
+  Fotografar "7 menu da janela"
+  [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+  Start-Sleep 1
+  [System.Windows.Forms.SendKeys]::SendWait("%{F4}")
+  if (-not $p.WaitForExit(5000)) { $erros += "$tema`: o Alt+F4 não fechou o programa"; Stop-Process -Id $p.Id }
 }
+if ($erros) { Write-Error ($erros -join "`n") }

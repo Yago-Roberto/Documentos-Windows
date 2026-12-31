@@ -120,6 +120,9 @@ mod sistema {
         fn SendMessageW(janela: *mut c_void, m: u32, w: usize, l: isize) -> isize;
         fn TrackMouseEvent(s: *mut Seguir) -> i32;
         fn GetWindowLongPtrW(janela: *mut c_void, qual: i32) -> isize;
+        fn GetSystemMenu(janela: *mut c_void, desfazer: i32) -> *mut c_void;
+        fn EnableMenuItem(menu: *mut c_void, item: u32, como: u32) -> i32;
+        fn TrackPopupMenu(menu: *mut c_void, como: u32, x: i32, y: i32, zero: i32, janela: *mut c_void, nada: *const c_void) -> i32;
     }
 
     fn largo(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -244,6 +247,8 @@ mod sistema {
 
     /// O procedimento do FLTK, que recebe tudo que a moldura não trata.
     static ANTES: AtomicIsize = AtomicIsize::new(0);
+    /// O menu da janela, do Alt+Espaço e do botão direito na barra de título.
+    static MENU: AtomicIsize = AtomicIsize::new(0);
     /// O mouse está no botão de maximizar. Ali quem recebe o mouse é o Windows, que mostra os modelos de encaixe.
     static NO_MAXIMIZAR: AtomicBool = AtomicBool::new(false);
     /// Um clique na barra de título, que não chega ao programa.
@@ -286,6 +291,26 @@ mod sistema {
         unsafe { SHAppBarMessage(ABM_GETSTATE, &mut d) & 1 == 1 }
     }
 
+    /// Mostra o menu da janela neste ponto da tela e faz o que a pessoa escolher.
+    fn abrir_menu(janela: *mut c_void, x: i32, y: i32) {
+        const WM_SYSCOMMAND: u32 = 0x112;
+        const TPM_RETURNCMD: u32 = 0x100;
+        const MF_GRAYED: u32 = 1;
+        let menu = MENU.load(Ordering::Relaxed) as *mut c_void;
+        // SAFETY: a janela existe, e um menu nulo ou desfeito só faz as chamadas devolverem erro.
+        unsafe {
+            let maior = IsZoomed(janela) != 0;
+            // Restaurar, mover, tamanho e maximizar
+            for (item, vale) in [(0xF120, maior), (0xF010, !maior), (0xF000, !maior), (0xF030, !maior)] {
+                EnableMenuItem(menu, item, if vale { 0 } else { MF_GRAYED });
+            }
+            let qual = TrackPopupMenu(menu, TPM_RETURNCMD, x, y, 0, janela, std::ptr::null());
+            if qual != 0 {
+                PostMessageW(janela, WM_SYSCOMMAND, qual as usize, 0);
+            }
+        }
+    }
+
     /// Trata o que faz a barra de título ser do programa e passa o resto para o FLTK.
     unsafe extern "system" fn moldura(j: *mut c_void, m: u32, w: usize, l: isize) -> isize {
         const WM_GETMINMAXINFO: u32 = 0x24;
@@ -293,7 +318,11 @@ mod sistema {
         const WM_NCLBUTTONDOWN: u32 = 0xA1;
         const WM_NCLBUTTONUP: u32 = 0xA2;
         const WM_NCLBUTTONDBLCLK: u32 = 0xA3;
+        const WM_NCRBUTTONUP: u32 = 0xA5;
         const WM_NCMOUSELEAVE: u32 = 0x2A2;
+        const WM_SYSKEYDOWN: u32 = 0x104;
+        const WM_SYSCHAR: u32 = 0x106;
+        const ESPACO: usize = 0x20;
         const WM_MOUSEMOVE: u32 = 0x200;
         // SAFETY: os argumentos são os que o Windows mandou para esta janela.
         let passar = || unsafe { CallWindowProcW(ANTES.load(Ordering::Relaxed), j, m, w, l) };
@@ -370,6 +399,20 @@ mod sistema {
                 botao(j, Botao::Maximizar);
                 0
             }
+            WM_NCRBUTTONUP if w as isize == HTCAPTION => {
+                abrir_menu(j, (l & 0xFFFF) as u16 as i16 as i32, (l >> 16 & 0xFFFF) as u16 as i16 as i32);
+                0
+            }
+            WM_SYSKEYDOWN if w == ESPACO => {
+                let mut c = Caixa::default();
+                // SAFETY: a janela existe e o destino é RECT.
+                unsafe { GetWindowRect(j, &mut c) };
+                let b = borda(j);
+                abrir_menu(j, c.esq + b, c.alto + b + ZONAS.lock().map_or(0, |z| z.barra));
+                0
+            }
+            // A letra da mesma tecla, que faria o Windows apitar
+            WM_SYSCHAR if w == ESPACO => 0,
             WM_GETMINMAXINFO => {
                 let r = passar();
                 const SM_CYCAPTION: i32 = 4;
@@ -387,6 +430,8 @@ mod sistema {
     /// Tira a barra de título do Windows e deixa a parte do programa com [w] por [h]. As bordas continuam redimensionando.
     pub fn assumir_moldura(janela: *mut c_void, w: i32, h: i32) -> bool {
         const GWLP_WNDPROC: i32 = -4;
+        const GWL_STYLE: i32 = -16;
+        const WS_SYSMENU: isize = 0x0008_0000;
         // SAFETY: a janela existe e é deste programa; `moldura` vive até o fim e passa adiante o que não trata.
         unsafe {
             let antes = GetWindowLongPtrW(janela, GWLP_WNDPROC);
@@ -395,6 +440,9 @@ mod sistema {
             }
             ANTES.store(antes, Ordering::Relaxed);
             SetWindowLongPtrW(janela, GWLP_WNDPROC, moldura as Procedimento as usize as isize);
+            // Com este estilo o Windows desenha os botões dele atrás dos nossos, e o Mica deixa os dois aparecerem
+            MENU.store(GetSystemMenu(janela, 0) as isize, Ordering::Relaxed);
+            SetWindowLongPtrW(janela, GWL_STYLE, GetWindowLongPtrW(janela, GWL_STYLE) & !WS_SYSMENU);
             const SWP_NOSIZE_NOMOVE_NOZORDER_NOACTIVATE_FRAMECHANGED: u32 = 0x37;
             SetWindowPos(janela, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOSIZE_NOMOVE_NOZORDER_NOACTIVATE_FRAMECHANGED);
         }
