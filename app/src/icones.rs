@@ -108,6 +108,9 @@ icones! {
     (Formas, "shapes_20_regular.svg", "shapes_16_regular.svg"),
     (Comentarios, "comment_multiple_20_regular.svg", "comment_multiple_16_regular.svg"),
     (Editar, "edit_20_regular.svg", "edit_16_regular.svg"),
+    (Comentar, "comment_20_regular.svg", "comment_16_regular.svg"),
+    (Medir, "ruler_20_regular.svg", "ruler_16_regular.svg"),
+    (Vassoura, "broom_20_regular.svg", "broom_16_regular.svg"),
     (Licenca, "document_ribbon_20_regular.svg", "document_ribbon_16_regular.svg"),
 }
 

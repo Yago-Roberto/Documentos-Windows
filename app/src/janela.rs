@@ -35,7 +35,7 @@ use guardado::{self, Escolha, Pastas, Preferencias, Recente};
 use crate::comentar::{Comentar, contorno, regular};
 use crate::folhas::{Copiadas, Folha};
 use crate::aba::{Aba, Fase, Ferramenta, PONTO, Posta};
-use crate::bancada::{self, Bancada, Estado, Ficha, Mudar, Novidade, Qual, Tarefa};
+use crate::bancada::{self, Bancada, Copiado, Estado, Ficha, Mudar, Novidade, Qual, Tarefa};
 use crate::medir::Medir;
 use crate::motor::{Depois, Motor, Pedido, Querer, Resposta, Tocado};
 use crate::tela::{FIXA, NORMAL, R, Tela, cor, para_tela, r};
@@ -46,6 +46,8 @@ const MAIOR_TEXTO: u64 = 30 << 20;
 
 pub const CORES: [(&str, u32); 6] =
     [("Amarelo", 0xFFD54A), ("Verde", 0x6FD38F), ("Azul", 0x2F6FE0), ("Vermelho", 0xD1386A), ("Roxo", 0x8E5BD8), ("Preto", 0x1B1D22)];
+
+const NADA_COPIADO: &str = "Copie antes uma imagem ou um texto";
 
 /// O papel de uma nota.
 const NOTA: u32 = 0xFFF6D1;
@@ -170,6 +172,7 @@ pub enum Acao {
     Sair,
     /// Vai para uma ferramenta; as que usam o editor pedem o arquivo antes.
     Ferramenta(Qual),
+    CriarDoCopiado,
     /// Leva um arquivo para uma ferramenta.
     Levar(Qual, PathBuf),
     Mudar(Mudar),
@@ -222,6 +225,8 @@ pub enum Evento {
     Roda { x: f32, y: f32, dx: f32, dy: f32 },
     Tecla { tecla: Key, ctrl: bool, shift: bool },
     Largaram(String),
+    /// O que veio da área de transferência.
+    Colou(Option<Copiado>),
     Digitou,
     /// Enter ou Esc no campo de digitar.
     Terminou(bool),
@@ -318,6 +323,10 @@ pub struct App {
     /// O grupo aberto na barra do documento.
     pub grupo: Option<Grupo>,
     pub copiadas: Option<Copiadas>,
+    /// A ferramenta pediu o que está na área de transferência.
+    pub colando: bool,
+    pub quadro: Option<Frame>,
+    pub copiado: Option<Copiado>,
     pub numera: Numeracao,
     /// As medidas se prendem nas linhas do desenho.
     pub prende: bool,
@@ -463,6 +472,9 @@ impl App {
             grupo: Some(Grupo::Comentar),
             prende: true,
             copiadas: None,
+            colando: false,
+            quadro: Some(quadro.clone()),
+            copiado: None,
             numera: Numeracao { canto: Canto { em_cima: false, lado: 2 }, formato: Formato::De, comeco: 1 },
             cores: [0, 2, 5, 3, 0],
             espessura: 2.5,
@@ -551,6 +563,7 @@ impl App {
                     let ctrl = app::is_event_ctrl() && !app::is_event_alt();
                     Evento::Tecla { tecla: app::event_key(), ctrl, shift: app::is_event_shift() }
                 },
+                Event::Paste if e.try_borrow().is_ok_and(|a| a.colando) => Evento::Colou(colado()),
                 Event::Paste => Evento::Largaram(app::event_text()),
                 // Mostra em cima de que ferramenta o arquivo vai cair
                 Event::DndEnter | Event::DndDrag | Event::DndRelease => Evento::Moveu { x, y },
@@ -1178,7 +1191,21 @@ impl App {
     }
 
     /// Abre uma ferramenta com arquivos. Uma pasta vale pelos arquivos dentro dela.
+    /// Abre numa aba o PDF que acabou de ser criado.
+    fn criou(&mut self, r: Result<PathBuf, Erro>) {
+        match r {
+            Ok(p) => {
+                self.abrir(&p);
+                self.avisar(format!("Criado {}", nome(&p)));
+            }
+            Err(e) => self.dizer("Não foi possível criar o PDF", e.to_string(), vec![("Fechar", Acao::Voltar)]),
+        }
+    }
+
     pub fn levar(&mut self, q: Qual, l: Vec<PathBuf>) {
+        if q.sem_arquivo() {
+            return self.avisar("Esta ferramenta começa sem um arquivo. Clique nela.");
+        }
         let mut arquivos = Vec::new();
         for p in l {
             let p = std::path::absolute(&p).unwrap_or(p);
@@ -1270,6 +1297,19 @@ impl App {
                 }
                 self.avisar("Arraste sobre cada trecho e depois crie o arquivo tarjado");
             }
+            Qual::Inserir => {
+                self.grupo = Some(Grupo::Paginas);
+                self.avisar("Escolha a página ao lado. O que for inserido entra depois dela");
+            }
+            Qual::Numerar | Qual::Cortar => {
+                let f = if q == Qual::Numerar { Ferramenta::Numerar } else { Ferramenta::Cortar };
+                self.grupo = Some(Grupo::Paginas);
+                if self.aba().is_some_and(|a| a.ferramenta != Some(f)) {
+                    self.agir(Acao::Usar(f));
+                }
+            }
+            Qual::Comentar => self.grupo = Some(Grupo::Comentar),
+            Qual::Medir => self.grupo = Some(Grupo::Medir),
             _ => self.avisar("Clique nos campos para preencher e salve no fim"),
         }
     }
@@ -2807,7 +2847,7 @@ impl App {
                 self.pref.destaque = !self.pref.destaque;
                 self.guardar_preferencias();
             }
-            Acao::Acrescentar | Acao::PastaInteira | Acao::Destino(true) => {}
+            Acao::Acrescentar | Acao::PastaInteira | Acao::Destino(true) | Acao::CriarDoCopiado => {}
             Acao::Nada | Acao::Escolher | Acao::SalvarComo | Acao::TarjarEm | Acao::Imprimir | Acao::AssinaturaImagem => {}
         }
     }
@@ -2963,14 +3003,22 @@ fn escolher_pasta(titulo: &str) -> Option<PathBuf> {
     matches!(d.try_show(), Ok(dialog::FileDialogAction::Success)).then(|| d.filename()).filter(|p| p.is_dir())
 }
 
+thread_local! {
+    /// O autoteste não tem quem responda ao diálogo do Windows: ele diz aqui onde salvar.
+    pub static DESTINO: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
 /// Pergunta onde salvar. O Windows já pergunta antes de trocar um arquivo que existe.
 fn escolher_destino(sugestao: &Path) -> Option<PathBuf> {
+    if let Some(p) = DESTINO.take() {
+        return Some(p);
+    }
     let mut d = dialog::NativeFileChooser::new(dialog::FileDialogType::BrowseSaveFile);
     d.set_title("Salvar como");
     let tipo = sugestao.extension().map_or("pdf".to_string(), |e| e.to_string_lossy().to_lowercase());
     d.set_filter(&if tipo == "pdf" { "PDF\t*.pdf".to_string() } else { format!("Tabela\t*.{tipo}") });
     d.set_option(dialog::FileDialogOptions::SaveAsConfirm);
-    if let Some(p) = sugestao.parent() {
+    if let Some(p) = sugestao.parent().filter(|p| !p.as_os_str().is_empty()) {
         let _ = d.set_directory(&p);
     }
     d.set_preset_file(&nome(sugestao));
@@ -2988,6 +3036,16 @@ fn escolher_destino(sugestao: &Path) -> Option<PathBuf> {
     let mut n = p.into_os_string();
     n.push(format!(".{tipo}"));
     Some(livre(Path::new(&n)))
+}
+
+/// A imagem ou o texto que o sistema entregou.
+fn colado() -> Option<Copiado> {
+    if let Some(app::ClipboardEvent::Image(Some(i))) = app::event_clipboard() {
+        let (w, h) = (i.data_w() as u32, i.data_h() as u32);
+        let i = i.convert(fltk::enums::ColorDepth::Rgb8).ok()?;
+        return imagem::de_rgb(Imagem { w: w as usize, h: h as usize, rgb: i.to_rgb_data() }).ok().map(Copiado::Imagem);
+    }
+    Some(app::event_text()).filter(|t| !t.trim().is_empty()).map(Copiado::Texto)
 }
 
 pub fn executar(eu: &Eu, acao: Acao) {
@@ -3057,6 +3115,47 @@ pub fn executar(eu: &Eu, acao: Acao) {
             }
             if let Err(e) = imprimir(eu) {
                 eu.borrow_mut().avisar(e.to_string());
+            }
+        }
+        Acao::Ferramenta(Qual::Copiado) => {
+            let quadro = {
+                let mut a = eu.borrow_mut();
+                a.largar_campo(true);
+                a.colando = true;
+                a.quadro.clone()
+            };
+            let imagem = app::clipboard_contains(app::ClipboardContent::Image);
+            // Fora do Windows, a resposta é não quando quem copiou foi este programa: pede assim mesmo
+            let texto = !cfg!(windows) || app::clipboard_contains(app::ClipboardContent::Text);
+            match quadro {
+                Some(q) if imagem => app::paste_image(&q),
+                Some(q) if texto => app::paste_text(&q),
+                _ => {
+                    let mut a = eu.borrow_mut();
+                    a.colando = false;
+                    a.avisar(NADA_COPIADO);
+                }
+            }
+        }
+        Acao::CriarDoCopiado => {
+            let Some(c) = eu.borrow_mut().copiado.take() else { return };
+            let sugestao = if matches!(c, Copiado::Imagem(_)) { "Imagem copiada.pdf" } else { "Texto copiado.pdf" };
+            if let Some(d) = escolher_destino(Path::new(sugestao)) {
+                let r = bancada::pdf_do_copiado(&c, &livre(&d));
+                eu.borrow_mut().criou(r);
+            }
+        }
+        Acao::Comecar if eu.borrow().lugar == Lugar::Bancada(Qual::EmBranco) => {
+            eu.borrow_mut().largar_campo(true);
+            if eu.borrow_mut().bancada().is_none_or(|b| !b.pronta()) {
+                return;
+            }
+            if let Some(d) = escolher_destino(Path::new("Sem título.pdf")) {
+                let mut a = eu.borrow_mut();
+                let r = a.bancada().map(|b| b.criar_em_branco(&livre(&d)));
+                if let Some(r) = r {
+                    a.criou(r);
+                }
             }
         }
         Acao::Ferramenta(q) if q.no_editor() => {
@@ -3218,6 +3317,19 @@ fn evento(eu: &Eu, e: Evento) {
             Evento::Largaram(t) => {
                 a.largaram(soltos(&t));
                 None
+            }
+            Evento::Colou(c) => {
+                a.colando = false;
+                match c {
+                    None => {
+                        a.avisar(NADA_COPIADO);
+                        None
+                    }
+                    c => {
+                        a.copiado = c;
+                        Some(Acao::CriarDoCopiado)
+                    }
+                }
             }
             Evento::Digitou => {
                 a.digitou();

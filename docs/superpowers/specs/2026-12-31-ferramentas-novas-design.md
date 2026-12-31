@@ -7,7 +7,7 @@ Aprovado pelo desenho "Ferramentas novas". O programa tinha poucas ferramentas p
 1. Barra em grupos e grupo **Páginas** (feito).
 2. **Medir**: distância, perímetro e área, com escala, prender nas linhas, lista e CSV (feito).
 3. **Comentar** completo: sublinhar, riscar, nota, formas e a lista de comentários (feito).
-4. **Criar PDF**, **Limpar dados ocultos** e a tela Ferramentas nova.
+4. **Criar PDF**, **Limpar dados ocultos** e a tela Ferramentas nova (feito).
 5. **Comparar versões**: o que mudou entre dois PDFs.
 6. **Marca-d'água, cabeçalho e rodapé**.
 
@@ -42,6 +42,14 @@ Aprovado pelo desenho "Ferramentas novas". O programa tinha poucas ferramentas p
 - Tocar numa anotação mostra o que está escrito nela, com Comentar ou Editar e Excluir.
 - Lista à direita com tudo que foi anotado, menos as medidas. Abre pelo botão Comentários, ou sozinha se o documento já chega comentado. Só aparece com 900 de largura ou mais.
 - O que é gravado são anotações comuns do PDF.
+
+## Ferramentas
+
+- Seis grupos: Criar PDF, Páginas, Revisar, Assinar e preencher, Proteger e Arquivos. Todos os cartões têm o mesmo tamanho.
+- Inserir, Numerar, Cortar, Comentar e Medir pedem um PDF e abrem o editor já no grupo certo.
+- Em branco: A4, A3, A5, Carta ou Ofício, em pé ou deitada, de 1 a 500 páginas. Pergunta onde salvar e abre numa aba.
+- Da área de transferência: a imagem vira uma página do formato dela, e o texto é diagramado como um .txt no conversor.
+- Limpar dados ocultos: faz uma cópia sem os dados do arquivo, os comentários, os anexos e os scripts, cada parte com a sua chave, e diz o que saiu. O texto escrito na página, a assinatura e o formulário ficam. Não procura texto invisível nem camadas escondidas.
 
 ## Abas
 

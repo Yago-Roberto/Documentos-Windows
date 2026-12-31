@@ -15,6 +15,7 @@ pub mod foto;
 pub mod gravar;
 pub mod imagem;
 pub mod leitor;
+pub mod limpeza;
 pub mod medidas;
 pub mod metadados;
 pub mod ocr;

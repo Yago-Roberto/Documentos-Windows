@@ -21,7 +21,7 @@ use crate::bancada::{Estado, Ficha, Mudar, Qual};
 use crate::comentar::Comentar;
 use crate::folhas::Folha;
 use crate::medir::Medir;
-use crate::janela::{Acao, App, Evento, Grupo, Lugar, Uso, executar, volta};
+use crate::janela::{DESTINO, Acao, App, Evento, Grupo, Lugar, Uso, executar, volta};
 use crate::motor::Pedido;
 use crate::tela::R;
 use crate::win::Botao;
@@ -1286,6 +1286,86 @@ fn ferramentas(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
     let l = p.fazer()?;
     conferir(l.len() == 1 && paginas(&l[0])? == 5, "a senha não foi tirada")?;
 
+    // Limpar dados ocultos: o que se lê continua, e o resto sai
+    let anotado = em("Anotado.pdf");
+    std::fs::copy(em("Ensaio.pdf"), &anotado)?;
+    let mut e = Editor::abrir(&anotado, "")?;
+    e.nota(0, 200.0, 200.0, "Rever com o cliente", [1.0, 0.8, 0.2])?;
+    e.salvar()?;
+    drop(e);
+    abrir_com(p, Qual::Ocultos, &[anotado])?;
+    p.foto("limpar dados ocultos")?;
+    let l = p.fazer()?;
+    p.foto("dados ocultos limpos")?;
+    let limpo = Editor::abrir(l.first().ok_or(Erro::Falhou("a limpeza não criou nada".into()))?, "")?;
+    conferir(
+        nomes(&l) == ["Anotado - limpo.pdf"] && limpo.comentarios(&mut Default::default())?.is_empty() && paginas(&l[0])? == 5,
+        "a cópia limpa não está certa",
+    )?;
+    drop(limpo);
+
+    // Criar um PDF em branco, que abre numa aba
+    p.clicar(&Acao::Ir(Lugar::Ferramentas))?;
+    p.clicar(&Acao::Ferramenta(Qual::EmBranco))?;
+    p.ficha(Ficha::Quantas, "0")?;
+    conferir(p.clicar(&Acao::Comecar).is_err(), "um PDF sem páginas foi aceito")?;
+    p.ficha(Ficha::Quantas, "3")?;
+    p.clicar(&Acao::Mudar(Mudar::Papel(1)))?;
+    p.clicar(&Acao::Mudar(Mudar::Deitada(true)))?;
+    p.foto("pdf em branco")?;
+    DESTINO.set(Some(em("Sem título.pdf")));
+    p.clicar(&Acao::Comecar)?;
+    p.esperar("abrir o PDF em branco", |a| {
+        a.aba().is_some_and(|a| a.fase == Fase::Pronta && a.nome() == "Sem título.pdf" && a.tamanhos.len() == 3 && a.tamanhos[0].0 > 1190.0)
+    })?;
+
+    // Do que foi copiado: um texto passa pela área de transferência de verdade
+    let texto_copiado = "Lista de compras\nCimento e areia";
+    fltk::app::copy2(texto_copiado);
+    fltk::app::copy(texto_copiado);
+    p.descansar();
+    DESTINO.set(Some(em("Copiado.pdf")));
+    p.clicar(&Acao::Ir(Lugar::Ferramentas))?;
+    p.clicar(&Acao::Ferramenta(Qual::Copiado))?;
+    p.esperar("abrir o PDF do texto copiado", |a| a.aba().is_some_and(|a| a.fase == Fase::Pronta && a.nome() == "Copiado.pdf"))?;
+    conferir(texto(&abrir(&em("Copiado.pdf"))?)?.contains("Cimento e areia"), "o texto copiado não está no PDF")?;
+    let foto = crate::bancada::Copiado::Imagem(nucleo::imagem::abrir(&em("Foto 1.png"))?);
+    let f = crate::bancada::pdf_do_copiado(&foto, &em("Imagem copiada.pdf"))?;
+    conferir(paginas(&f)? == 1, "a imagem copiada não virou uma página")?;
+
+    // No Windows, a imagem também passa pela área de transferência
+    if cfg!(windows) {
+        let foto = em("Foto 1.png");
+        let c = format!(
+            "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; [Windows.Forms.Clipboard]::SetImage([Drawing.Image]::FromFile('{}'))",
+            foto.display()
+        );
+        let r = std::process::Command::new("powershell").args(["-NoProfile", "-STA", "-Command", &c]).status()?;
+        conferir(r.success(), "a imagem não foi copiada")?;
+        DESTINO.set(Some(em("Foto copiada.pdf")));
+        p.clicar(&Acao::Ir(Lugar::Ferramentas))?;
+        p.clicar(&Acao::Ferramenta(Qual::Copiado))?;
+        p.esperar("abrir o PDF da imagem copiada", |a| a.aba().is_some_and(|a| a.fase == Fase::Pronta && a.nome() == "Foto copiada.pdf"))?;
+        let i = nucleo::imagem::abrir(&foto)?;
+        let b = abrir(&em("Foto copiada.pdf"))?.load_page(0)?.bounds()?;
+        let (certa, saiu) = (i.width() as f32 / i.height() as f32, b.width() / b.height());
+        conferir((certa - saiu).abs() < 0.02, &format!("a imagem copiada saiu com outra proporção: {certa} e {saiu}"))?;
+        p.foto("imagem copiada")?;
+    }
+
+    // As que abrem o editor já no comando certo
+    for (q, g, uso) in [
+        (Qual::Inserir, Grupo::Paginas, None),
+        (Qual::Numerar, Grupo::Paginas, Some(Ferramenta::Numerar)),
+        (Qual::Cortar, Grupo::Paginas, Some(Ferramenta::Cortar)),
+        (Qual::Comentar, Grupo::Comentar, None),
+        (Qual::Medir, Grupo::Medir, None),
+    ] {
+        abrir_com(p, q, &[em("Copiado.pdf")])?;
+        p.esperar(q.titulo(), |a| a.grupo == Some(g) && a.aba().is_some_and(|a| a.fase == Fase::Pronta && a.ferramenta == uso))?;
+        p.da_aba(|a| (a.ferramenta, a.corte) = (None, None))?;
+    }
+
     // Renomear: prévia, subpasta e desfazer
     let fotos = [em("Foto 1.png"), em("Foto 2.png")];
     abrir_com(p, Qual::Renomear, &fotos)?;
@@ -1316,7 +1396,7 @@ fn ferramentas(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
     p.foto("ferramentas em janela pequena")?;
     // Em qualquer largura, os cartões têm o mesmo tamanho e nenhum passa da janela
     for largura in [700.0, 860.0, 980.0, 1100.0, 1240.0] {
-        p.redimensionar(largura, 520.0);
+        p.redimensionar(largura, antes.1);
         let a = p.eu.borrow();
         let (w, h) = a.tamanho();
         // O pé da janela corta os últimos, que ficam de fora da conta

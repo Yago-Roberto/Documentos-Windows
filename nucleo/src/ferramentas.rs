@@ -323,6 +323,23 @@ pub(crate) fn album(
     Ok(d)
 }
 
+/// Um PDF novo com [quantas] páginas vazias de [tamanho] pontos.
+pub fn em_branco(tamanho: (f32, f32), quantas: usize, destino: &Path) -> Result<PathBuf, Erro> {
+    if !(1..=EM_BRANCO).contains(&quantas) {
+        return aviso(format!("Escolha de 1 a {EM_BRANCO} páginas."));
+    }
+    let mut d = PdfDocument::new();
+    for i in 0..quantas {
+        let p = d.new_object_from_str(&format!("<</Type/Page/MediaBox[0 0 {:.3} {:.3}]/Resources<<>>>>", tamanho.0, tamanho.1))?;
+        let p = d.add_object(&p)?;
+        d.insert_page(i as i32, &p)?;
+    }
+    salvar(&d, destino)
+}
+
+/// O máximo de páginas de um PDF em branco.
+pub const EM_BRANCO: usize = 500;
+
 fn abrir_original(p: &Path) -> Result<PdfDocument, Erro> {
     let d = Document::open(caminho(p)?).map_err(|e| Erro::NaoAbre(e.to_string()))?;
     if d.is_pdf() { Ok(PdfDocument::try_from(d)?) } else { aviso("Escolha um PDF.") }

@@ -13,8 +13,9 @@ use nucleo::arquivo::{livre, nome, sem_extensao, tamanho_legivel};
 use nucleo::conv::formatos::{Fmt, Origem, alvos_comuns, extensao, origem, usa_dpi, usa_ocr};
 use nucleo::conversor::{Etapa, Opcoes, converter, pdf_com_texto};
 use nucleo::ferramentas::{
-    comprimir, extrair, imagens_para_pdf, juntar, ler_intervalos, organizar, por_senha, problema_da_senha, separar, tirar_senha,
+    EM_BRANCO, comprimir, em_branco, extrair, imagens_para_pdf, juntar, ler_intervalos, organizar, por_senha, problema_da_senha, separar, tirar_senha,
 };
+use nucleo::limpeza::{Limpar, limpar};
 use nucleo::reconhecer::Motores;
 use nucleo::renomear::{CAMPOS, Letras, ParaRenomear, Proposta, Regras, Renomeados, Separar, aplicar, data_no_nome, desfazer, erro_regex, ocupados, propor};
 use nucleo::{Erro, imagem, metadados};
@@ -38,7 +39,20 @@ pub enum Qual {
     Senha,
     Tarjar,
     Renomear,
+    EmBranco,
+    /// Do que está na área de transferência.
+    Copiado,
+    Inserir,
+    Numerar,
+    Cortar,
+    Comentar,
+    Medir,
+    /// Limpar dados ocultos.
+    Ocultos,
 }
+
+/// O tamanho das folhas de um PDF em branco, em milímetros.
+const PAPEIS: [(&str, f32, f32); 5] = [("A4", 210.0, 297.0), ("A3", 297.0, 420.0), ("A5", 148.0, 210.0), ("Carta", 215.9, 279.4), ("Ofício", 215.9, 355.6)];
 
 impl Qual {
     pub fn titulo(self) -> &'static str {
@@ -55,6 +69,24 @@ impl Qual {
             Qual::Senha => "Pôr ou tirar senha",
             Qual::Tarjar => "Tarjar trechos",
             Qual::Renomear => "Renomear arquivos",
+            Qual::EmBranco => "PDF em branco",
+            Qual::Copiado => "PDF da área de transferência",
+            Qual::Inserir => "Inserir ou substituir",
+            Qual::Numerar => "Numerar páginas",
+            Qual::Cortar => "Cortar margens",
+            Qual::Comentar => "Comentar",
+            Qual::Medir => "Medir",
+            Qual::Ocultos => "Limpar dados ocultos",
+        }
+    }
+
+    /// O nome no cartão. Em Criar PDF, o título do grupo já diz o resto.
+    pub fn no_cartao(self) -> &'static str {
+        match self {
+            Qual::EmBranco => "Em branco",
+            Qual::Copiado => "Da área de transferência",
+            Qual::Fotos => "De fotos",
+            q => q.titulo(),
         }
     }
 
@@ -72,6 +104,14 @@ impl Qual {
             Qual::Senha => "Proteger um PDF, ou fazer uma cópia sem a senha",
             Qual::Tarjar => "Apagar de vez um trecho do arquivo",
             Qual::Renomear => "Trocar o nome de muitos arquivos de uma vez",
+            Qual::EmBranco => "Escolha o tamanho e o número de páginas",
+            Qual::Copiado => "Imagem ou texto que você copiou",
+            Qual::Inserir => "Páginas em branco ou de outro arquivo",
+            Qual::Numerar => "Posição, formato e número inicial",
+            Qual::Cortar => "Em uma página ou no documento todo",
+            Qual::Comentar => "Notas, sublinhado, riscado e formas",
+            Qual::Medir => "Distância, perímetro e área, com escala",
+            Qual::Ocultos => "Autor, datas, comentários e anexos",
         }
     }
 
@@ -89,6 +129,14 @@ impl Qual {
             Qual::Senha => Icone::Senha,
             Qual::Tarjar => Icone::Tarjar,
             Qual::Renomear => Icone::Renomear,
+            Qual::EmBranco => Icone::EmBranco,
+            Qual::Copiado => Icone::Colar,
+            Qual::Inserir => Icone::DeArquivo,
+            Qual::Numerar => Icone::Numerar,
+            Qual::Cortar => Icone::Cortar,
+            Qual::Comentar => Icone::Comentar,
+            Qual::Medir => Icone::Medir,
+            Qual::Ocultos => Icone::Vassoura,
         }
     }
 
@@ -97,6 +145,7 @@ impl Qual {
         let o = origem(&n);
         match self {
             Qual::Renomear => true,
+            Qual::EmBranco | Qual::Copiado => false,
             Qual::Converter | Qual::Juntar => o.is_some(),
             Qual::Fotos => matches!(o, Some(Origem::Imagem)),
             Qual::Ler => matches!(o, Some(Origem::Imagem | Origem::Pdf)),
@@ -124,7 +173,15 @@ impl Qual {
 
     /// Abre o arquivo no editor, em vez de ter uma tela própria.
     pub fn no_editor(self) -> bool {
-        matches!(self, Qual::Assinar | Qual::Formulario | Qual::Tarjar)
+        matches!(
+            self,
+            Qual::Assinar | Qual::Formulario | Qual::Tarjar | Qual::Inserir | Qual::Numerar | Qual::Cortar | Qual::Comentar | Qual::Medir
+        )
+    }
+
+    /// Começa do nada, sem um arquivo.
+    pub fn sem_arquivo(self) -> bool {
+        matches!(self, Qual::EmBranco | Qual::Copiado)
     }
 }
 
@@ -140,6 +197,7 @@ pub enum Ficha {
     Inicio,
     Procurar,
     Trocar,
+    Quantas,
 }
 
 impl Ficha {
@@ -171,6 +229,11 @@ pub enum Mudar {
     Casas(usize),
     PorData(bool),
     Dado(&'static str),
+    Papel(usize),
+    Deitada(bool),
+    SemDados,
+    SemComentarios,
+    SemAnexos,
     Tirar(usize),
     Subir(usize),
     Descer(usize),
@@ -228,6 +291,10 @@ pub struct Bancada {
     repetida: String,
     regras: Regras,
     inicio: String,
+    papel: usize,
+    deitada: bool,
+    quantas: String,
+    limpar: Limpar,
     ultima: Ficha,
     para: Vec<ParaRenomear>,
     lido: bool,
@@ -284,6 +351,10 @@ impl Bancada {
             repetida: String::new(),
             regras: Regras::default(),
             inicio: "1".into(),
+            papel: 0,
+            deitada: false,
+            quantas: "1".into(),
+            limpar: Limpar { dados: true, comentarios: true, anexos: true },
             ultima: Ficha::Novo,
             para: Vec::new(),
             lido: false,
@@ -425,6 +496,7 @@ impl Bancada {
             Ficha::Inicio => &self.inicio,
             Ficha::Procurar => &self.regras.procurar,
             Ficha::Trocar => &self.regras.trocar,
+            Ficha::Quantas => &self.quantas,
         }
     }
 
@@ -443,6 +515,7 @@ impl Bancada {
             }
             Ficha::Procurar => self.regras.procurar = v,
             Ficha::Trocar => self.regras.trocar = v,
+            Ficha::Quantas => self.quantas = v,
         }
         self.refazer();
     }
@@ -459,6 +532,18 @@ impl Bancada {
         for i in &mut self.itens {
             i.estado = Estado::Espera;
         }
+    }
+
+    /// O tamanho de cada folha em branco, em pontos, e quantas são.
+    pub fn folhas_em_branco(&self) -> ((f32, f32), Option<usize>) {
+        let (_, w, h) = PAPEIS[self.papel];
+        let (w, h) = (w * 72.0 / 25.4, h * 72.0 / 25.4);
+        (if self.deitada { (h, w) } else { (w, h) }, self.quantas.trim().parse().ok().filter(|n| (1..=EM_BRANCO).contains(n)))
+    }
+
+    pub fn criar_em_branco(&self, destino: &Path) -> Result<PathBuf, Erro> {
+        let (t, n) = self.folhas_em_branco();
+        em_branco(t, n.unwrap_or(0), destino)
     }
 
     fn total(&self) -> usize {
@@ -496,6 +581,11 @@ impl Bancada {
                 let v = format!("{}{d}", self.valor(self.ultima));
                 self.escrever(self.ultima, v);
             }
+            Mudar::Papel(p) => self.papel = p,
+            Mudar::Deitada(d) => self.deitada = d,
+            Mudar::SemDados => self.limpar.dados = !self.limpar.dados,
+            Mudar::SemComentarios => self.limpar.comentarios = !self.limpar.comentarios,
+            Mudar::SemAnexos => self.limpar.anexos = !self.limpar.anexos,
             Mudar::Tirar(i) => {
                 if i < self.itens.len() {
                     self.itens.remove(i);
@@ -583,6 +673,7 @@ impl Bancada {
             Qual::Ler => format!("{base} - com texto.pdf"),
             Qual::Senha if self.tirar => format!("{base} - sem senha.pdf"),
             Qual::Senha => format!("{base} - com senha.pdf"),
+            Qual::Ocultos => format!("{base} - limpo.pdf"),
             Qual::Renomear => match self.propostas.get(i) {
                 Some(Proposta { problema: Some(p), .. }) => return Err(p.clone()),
                 Some(Proposta { nome, pasta: Some(p), .. }) => format!("{p}{}{nome}", std::path::MAIN_SEPARATOR),
@@ -637,6 +728,7 @@ impl Bancada {
                     ([], [Item { estado: Estado::Pronto(_, t), .. }]) => t.clone(),
                     ([], _) => "Nada para mudar nestes arquivos".into(),
                     ([p], _) if p.is_dir() => format!("Páginas salvas na pasta {}", nome(p)),
+                    ([p], [Item { estado: Estado::Pronto(_, t), .. }]) if self.qual == Qual::Ocultos => format!("Criado {}. {t}", nome(p)),
                     ([p], _) => format!("Criado {}", nome(p)),
                     (l, _) => format!("{} arquivos criados", l.len()),
                 }
@@ -676,12 +768,17 @@ impl Bancada {
                 0 => "Renomear".into(),
                 k => format!("Renomear {}", plural(k, "arquivo", "arquivos")),
             },
+            Qual::Ocultos => if n > 1 { format!("Limpar {n} arquivos") } else { "Criar cópia limpa".into() },
+            Qual::EmBranco => "Criar PDF".into(),
             _ => String::new(),
         }
     }
 
     pub fn pronta(&self) -> bool {
         let n = self.itens.len();
+        if self.qual == Qual::EmBranco {
+            return self.folhas_em_branco().1.is_some();
+        }
         n > 0
             && match self.qual {
                 Qual::Converter => self.alvo.is_some(),
@@ -690,6 +787,7 @@ impl Bancada {
                 Qual::Organizar => !self.ordem.is_empty() && self.ordem.iter().enumerate().any(|(i, p)| *p != (i, 0)) || self.ordem.len() < self.total(),
                 Qual::Senha if self.tirar => !self.senha.is_empty(),
                 Qual::Senha => problema_da_senha(&self.senha).is_none() && self.senha == self.repetida,
+                Qual::Ocultos => self.limpar.dados || self.limpar.comentarios || self.limpar.anexos,
                 Qual::Renomear => self.mudam() > 0 && erro_regex(&self.regras).is_none() && !self.falta_ler(),
                 _ => true,
             }
@@ -845,9 +943,33 @@ impl Bancada {
                     ]),
                 ]);
             }
+            Qual::EmBranco => {
+                let erro = self.folhas_em_branco().1.is_none().then(|| format!("Use um número de 1 a {EM_BRANCO}"));
+                r.push(vec![
+                    titulo("Tamanho"),
+                    Bloco::Escolhas(PAPEIS.iter().enumerate().map(|(i, p)| (p.0.to_string(), i == self.papel, m(Mudar::Papel(i)))).collect()),
+                    escolhas(vec![("Em pé", !self.deitada, Mudar::Deitada(false)), ("Deitada", self.deitada, Mudar::Deitada(true))]),
+                ]);
+                r.push(vec![
+                    Bloco::Campo { rotulo: "Número de páginas", ficha: Ficha::Quantas, dica: "1".into(), erro },
+                    texto("O PDF abre numa aba, para escrever, desenhar ou inserir páginas."),
+                ]);
+            }
+            Qual::Ocultos => {
+                let l = &self.limpar;
+                let chave = |titulo, sub, ligada, x| Bloco::Chave { titulo, sub, ligada, acao: Acao::Mudar(x) };
+                r.push(vec![
+                    chave("Dados do arquivo", "Título, autor, programa, datas e dados da câmera nas fotos", l.dados, Mudar::SemDados),
+                    chave("Comentários", "Notas, marcações, formas, desenhos e medidas", l.comentarios, Mudar::SemComentarios),
+                    chave("Anexos e scripts", "Arquivos guardados dentro do PDF e programas que rodam ao abrir", l.anexos, Mudar::SemAnexos),
+                ]);
+                r.push(vec![texto(
+                    "O texto escrito na página, a assinatura e o formulário ficam. Uma assinatura digital deixa de valer na cópia. Para apagar um trecho do documento, use Tarjar trechos.",
+                )]);
+            }
             _ => {}
         }
-        if self.qual != Qual::Renomear {
+        if !matches!(self.qual, Qual::Renomear | Qual::EmBranco) {
             let onde = self.destino.as_ref().map_or("Mesma pasta de cada original".to_string(), |p| p.display().to_string());
             r.push(vec![Bloco::Linha { titulo: "Salvar em", sub: onde, botao: "Trocar", acao: Acao::TrocarDestino }]);
         }
@@ -866,6 +988,7 @@ impl Bancada {
             a4: self.a4,
             cada_pagina: self.cada_pagina,
             tirar: self.tirar,
+            limpar: self.limpar,
             senha: self.senha.clone(),
             paginas: self.pedidas().unwrap_or_default(),
             intervalos: self.intervalos.trim().into(),
@@ -891,6 +1014,7 @@ pub struct Trabalho {
     a4: bool,
     cada_pagina: bool,
     tirar: bool,
+    limpar: Limpar,
     senha: String,
     paginas: Vec<usize>,
     intervalos: String,
@@ -983,6 +1107,10 @@ impl Trabalho {
                 r => r.map(so),
             },
             Qual::Senha => por_senha(p, &self.senha, &self.saida(p, " - com senha")).map(so),
+            Qual::Ocultos => {
+                let (s, r) = limpar(p, self.limpar, &self.saida(p, " - limpo"))?;
+                Ok((s.into_iter().collect(), r.frase()))
+            }
             _ => Err(Erro::Falhou("ferramenta sem trabalho".into())),
         }
     }
@@ -1056,6 +1184,31 @@ impl Trabalho {
             }
         }
         avisar(Novidade::Acabou);
+    }
+}
+
+/// O que estava na área de transferência.
+pub enum Copiado {
+    Imagem(image::DynamicImage),
+    Texto(String),
+}
+
+/// Faz um PDF do que foi copiado. A página de uma imagem tem o formato dela.
+pub fn pdf_do_copiado(c: &Copiado, destino: &Path) -> Result<PathBuf, Erro> {
+    match c {
+        Copiado::Imagem(i) => {
+            let b = imagem::para_pdf(imagem::codificar(i, "png", 100)?)?;
+            imagens_para_pdf(1, |_| Ok(b.clone()), false, destino, &mut |_, _| true)
+        }
+        Copiado::Texto(t) => {
+            // O caminho é o mesmo de um arquivo .txt no conversor
+            let p = Provisoria::nova()?;
+            let txt = p.0.join("texto.txt");
+            std::fs::write(&txt, t)?;
+            let l = converter(&txt, "pdf", &p.0, &Opcoes { ocr: false, ..Opcoes::default() }, &Motores::em(Path::new("")), &mut |_, _, _| true)?;
+            let feito = l.first().ok_or(Erro::Falhou("o texto não virou PDF".into()))?;
+            nucleo::gravar::novo(destino, |x| Ok(std::fs::copy(feito, x).map(|_| ())?))
+        }
     }
 }
 

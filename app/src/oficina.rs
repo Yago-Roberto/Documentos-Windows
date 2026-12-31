@@ -26,9 +26,14 @@ pub fn escala_da_folha(t: (f32, f32)) -> f32 {
     (FOLHA.0 / t.0.max(1.0)).min(FOLHA.1 / t.1.max(1.0))
 }
 
-const PDF: (&str, &[Qual]) = ("Organizar PDF", &[Qual::Juntar, Qual::Dividir, Qual::Organizar, Qual::Comprimir, Qual::Fotos, Qual::Ler]);
-const OUTRAS: [(&str, &[Qual]); 3] =
-    [("Assinar e preencher", &[Qual::Assinar, Qual::Formulario]), ("Proteger", &[Qual::Senha, Qual::Tarjar]), ("Arquivos", &[Qual::Renomear])];
+const GRUPOS: [(&str, &[Qual]); 6] = [
+    ("Criar PDF", &[Qual::EmBranco, Qual::Copiado, Qual::Fotos]),
+    ("Páginas", &[Qual::Juntar, Qual::Dividir, Qual::Organizar, Qual::Inserir, Qual::Numerar, Qual::Cortar]),
+    ("Revisar", &[Qual::Comentar, Qual::Medir, Qual::Ler]),
+    ("Assinar e preencher", &[Qual::Assinar, Qual::Formulario]),
+    ("Proteger", &[Qual::Senha, Qual::Tarjar, Qual::Ocultos]),
+    ("Arquivos", &[Qual::Comprimir, Qual::Renomear]),
+];
 
 impl App {
     pub fn pintar_ferramentas(&mut self) {
@@ -42,31 +47,19 @@ impl App {
         let mut y = BARRA - self.rolagem;
         self.titulo("Ferramentas", "Clique numa ferramenta ou solte o arquivo em cima dela", x, y, total);
         y += 108.0;
-        self.tela.escrever(PDF.0, x, y + 10.0, FORTE, 14.0, t.texto, Lado::Esquerda);
-        y += 28.0;
         // Todos os cartões têm a altura do que precisa de mais linhas, para ficarem alinhados em qualquer largura
-        let todas: Vec<Qual> = PDF.1.iter().chain(OUTRAS.iter().flat_map(|g| g.1)).copied().collect();
+        let todas: Vec<Qual> = GRUPOS.iter().flat_map(|g| g.1).copied().collect();
         let h = todas.into_iter().map(|q| self.cartao_da_ferramenta(q, r(0.0, 0.0, largura, 0.0), false)).fold(0.0, f32::max);
-        for l in PDF.1.chunks(colunas) {
-            for (c, q) in l.iter().enumerate() {
-                self.cartao_da_ferramenta(*q, r(na(c), y, largura, h), true);
-            }
-            y += h + 8.0;
-        }
-        y += 20.0;
-        // Cada grupo pequeno ocupa uma coluna
-        for grupos in OUTRAS.chunks(colunas) {
-            let mut fim = y;
-            for (c, (titulo, l)) in grupos.iter().enumerate() {
-                self.tela.escrever(titulo, na(c), y + 10.0, FORTE, 14.0, t.texto, Lado::Esquerda);
-                let mut cy = y + 28.0;
-                for q in *l {
-                    self.cartao_da_ferramenta(*q, r(na(c), cy, largura, h), true);
-                    cy += h + 8.0;
+        for (titulo, l) in GRUPOS {
+            self.tela.escrever(titulo, x, y + 10.0, FORTE, 14.0, t.texto, Lado::Esquerda);
+            y += 28.0;
+            for l in l.chunks(colunas) {
+                for (c, q) in l.iter().enumerate() {
+                    self.cartao_da_ferramenta(*q, r(na(c), y, largura, h), true);
                 }
-                fim = f32::max(fim, cy);
+                y += h + 8.0;
             }
-            y = fim + 20.0;
+            y += 20.0;
         }
         self.altura = y + self.rolagem + 8.0;
     }
@@ -81,7 +74,7 @@ impl App {
             self.tela.contornado(a, RAIO, if passa { t.alto } else { t.cartao }, t.linha, 1.0);
             let y = a.cy() - (20.0 + ht) / 2.0;
             self.tela.icone(q.icone(), a.x + 28.0, a.cy(), 24.0, t.primaria);
-            self.tela.escrever(q.titulo(), a.x + 56.0, y + 10.0, NORMAL, 14.0, t.texto, Lado::Esquerda);
+            self.tela.escrever(q.no_cartao(), a.x + 56.0, y + 10.0, NORMAL, 14.0, t.texto, Lado::Esquerda);
             self.tela.paragrafo(q.descricao(), a.x + 56.0, y + 20.0, largura, NORMAL, 12.0, t.apagado, true);
             self.area(a, Acao::Ferramenta(q), "");
         }
@@ -114,7 +107,11 @@ impl App {
         let lista = r(inicio, ALTO, cx - 24.0 - inicio, h - ALTO);
         self.cortar(r(lista.x - 12.0, lista.y, lista.w + 12.0, lista.h));
         let alto = ALTO - b.rolagem;
-        let fim = if q.paginas() { self.pintar_folhas(&mut b, lista, alto) } else { self.pintar_itens(&b, lista, alto) };
+        let fim = match q {
+            Qual::EmBranco => self.pintar_em_branco(&b, lista, alto),
+            _ if q.paginas() => self.pintar_folhas(&mut b, lista, alto),
+            _ => self.pintar_itens(&b, lista, alto),
+        };
         self.soltar_corte();
         b.maximo.0 = (fim + b.rolagem + 24.0 - h).max(0.0);
         if b.rolagem > b.maximo.0 {
@@ -284,6 +281,34 @@ impl App {
         self.tela.escrever(&s, a.cx(), a.cy() + 18.0, NORMAL, 14.0, t.texto, Lado::Centro);
         self.area(a, Acao::Acrescentar, "");
         a.pe()
+    }
+
+    /// Como vai ficar o PDF em branco.
+    fn pintar_em_branco(&mut self, b: &Bancada, l: R, y: f32) -> f32 {
+        let t = self.tela.tema;
+        let ((w, h), n) = b.folhas_em_branco();
+        // O maior papel ocupa a altura toda, e os outros ficam menores do que ele
+        let k = ((l.h - 100.0) / 1191.0).min((l.w - 24.0) / 1191.0).max(0.05);
+        let (w, h) = (w * k, h * k);
+        let meio = r(l.x, y, l.w, (l.h - 24.0).max(h + 60.0));
+        let a = r(meio.cx() - w / 2.0, meio.cy() - h / 2.0 - 14.0, w, h);
+        // Uma segunda folha atrás diz que são várias
+        if n.is_some_and(|n| n > 1) {
+            let atras = r(a.x + 6.0, a.y + 6.0, a.w, a.h);
+            self.tela.cheio(atras, 0xF1F1F1);
+            self.tela.moldura(atras, 1.0, t.linha);
+        }
+        self.tela.cheio(a, 0xFFFFFF);
+        self.tela.moldura(a, 1.0, t.linha);
+        let s = match n {
+            Some(1) => "1 página".to_string(),
+            Some(n) => format!("{n} páginas"),
+            None => String::new(),
+        };
+        let medida = crate::folhas::medida(b.folhas_em_branco().0);
+        let s = if s.is_empty() { medida } else { format!("{s} de {medida}") };
+        self.tela.escrever(&s, meio.cx(), a.pe() + 28.0, NORMAL, 14.0, t.apagado, Lado::Centro);
+        y + meio.h
     }
 
     // ---------- As páginas ----------
