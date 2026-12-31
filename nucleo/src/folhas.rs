@@ -6,9 +6,10 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use mupdf::pdf::PdfDocument;
-use mupdf::{Buffer, Font, Point, Rect};
+use mupdf::Rect;
 
 use crate::editor::Editor;
+use crate::escrita::{BORDA, Escritor, largura, letras};
 use crate::ferramentas::{abrir_para_copiar, arrumar, conferir, copiar_para, salvar};
 use crate::{Erro, aviso};
 
@@ -40,8 +41,6 @@ pub struct Numeracao {
 }
 
 const LETRA: f32 = 10.0;
-/// Distância do número até as bordas da página.
-const BORDA: f32 = 28.0;
 /// O menor lado que um corte pode deixar.
 const MENOR: f32 = 36.0;
 
@@ -59,11 +58,7 @@ impl Numeracao {
 
     /// Onde o texto começa e a linha em que ele se apoia, numa página de [w] por [h].
     pub fn lugar(&self, texto: &str, w: f32, h: f32) -> Result<(f32, f32), Erro> {
-        let f = Font::new("Helvetica")?;
-        let mut largura = 0.0;
-        for c in texto.chars() {
-            largura += f.advance_glyph(f.encode_character(c as i32)?)? * LETRA;
-        }
+        let largura = largura("Helvetica", texto)? * LETRA;
         let x = match self.canto.lado {
             0 => BORDA,
             1 => (w - largura) / 2.0,
@@ -192,52 +187,14 @@ impl Editor {
         conferir(self, paginas)?;
         let paginas = em_ordem(paginas);
         self.operacao("Numerar", None, |d| {
-            let fonte = d.new_object_from_str("<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")?;
-            let fonte = d.add_object(&fonte)?;
-            let abre = d.add_stream(&Buffer::from_copied_bytes(b"q\n")?, None, false)?;
+            let (e, fonte) = (Escritor::novo(d)?, Escritor::fonte(d, "Helvetica")?);
             for (i, p) in paginas.iter().enumerate() {
                 let pg = d.load_pdf_page(*p as i32)?;
                 let b = pg.bounds()?;
                 let texto = como.texto(i, paginas.len());
                 let (x, y) = como.lugar(&texto, b.width(), b.height())?;
-                let volta = pg.ctm()?.invert().ok_or(Erro::Falhou("página sem tamanho".into()))?;
-                // A página pode estar girada: o texto acompanha como ela é vista
-                let ponto = |x: f32, y: f32| Point::new(b.x0 + x, b.y0 + y).transform(&volta);
-                let (o, d1, d2) = (ponto(x, y), ponto(x + 1.0, y), ponto(x, y - 1.0));
-                let letras: String = texto.chars().map(|c| format!("{:02X}", c as u32 & 0xFF)).collect();
-                let s = format!(
-                    "Q\nq /Artifact <</Type/Pagination>> BDC 0 g BT /DocNumero {LETRA} Tf {} {} {} {} {} {} Tm <{letras}> Tj ET EMC Q\n",
-                    d1.x - o.x, d1.y - o.y, d2.x - o.x, d2.y - o.y, o.x, o.y
-                );
-                let s = d.add_stream(&Buffer::from_copied_bytes(s.as_bytes())?, None, false)?;
-                let mut o = pg.object();
-                // As fontes da página podem ser as mesmas de outras: cada uma ganha a sua lista
-                let mut res = match o.get_dict_inheritable("Resources")? {
-                    Some(r) if r.is_dict()? => r.copy_dict()?,
-                    _ => d.new_dict()?,
-                };
-                let mut fontes = match res.get_dict("Font")? {
-                    Some(f) if f.is_dict()? => f.copy_dict()?,
-                    _ => d.new_dict()?,
-                };
-                fontes.dict_put("DocNumero", fonte.try_clone()?)?;
-                res.dict_put("Font", fontes)?;
-                o.dict_put("Resources", res)?;
-                let mut l = d.new_array()?;
-                l.array_push(abre.try_clone()?)?;
-                match o.get_dict("Contents")? {
-                    Some(c) if c.is_array()? => {
-                        for k in 0..c.len()? as i32 {
-                            if let Some(c) = c.get_array(k)? {
-                                l.array_push(c)?;
-                            }
-                        }
-                    }
-                    Some(c) if !c.is_null()? => l.array_push(c)?,
-                    _ => {}
-                }
-                l.array_push(s)?;
-                o.dict_put("Contents", l)?;
+                let s = format!("0 g BT /DocNumero {LETRA} Tf {x} {} Td <{}> Tj ET", b.height() - y, letras(&texto)?);
+                e.por(d, &pg, if como.canto.em_cima { "Header" } else { "Footer" }, &s, &[("Font", "DocNumero", &fonte)])?;
             }
             Ok(())
         })

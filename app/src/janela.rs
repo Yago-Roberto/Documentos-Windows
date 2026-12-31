@@ -48,6 +48,7 @@ const MAIOR_TEXTO: u64 = 30 << 20;
 pub const CORES: [(&str, u32); 6] =
     [("Amarelo", 0xFFD54A), ("Verde", 0x6FD38F), ("Azul", 0x2F6FE0), ("Vermelho", 0xD1386A), ("Roxo", 0x8E5BD8), ("Preto", 0x1B1D22)];
 
+const IMAGENS: &str = "Imagens\t*.{png,jpg,jpeg,webp,bmp,gif,tif,tiff,heic,heif,avif}";
 const NADA_COPIADO: &str = "Copie antes uma imagem ou um texto";
 
 /// O papel de uma nota.
@@ -175,6 +176,7 @@ pub enum Acao {
     /// Vai para uma ferramenta; as que usam o editor pedem o arquivo antes.
     Ferramenta(Qual),
     CriarDoCopiado,
+    ImagemDaMarca,
     /// Leva um arquivo para uma ferramenta.
     Levar(Qual, PathBuf),
     Mudar(Mudar),
@@ -1459,6 +1461,13 @@ impl App {
                 }
                 self.comecar_no_editor();
             }
+            Novidade::Previa(r) => {
+                b.previa.andando = false;
+                match r {
+                    Ok(i) => (b.previa.imagem, b.previa.erro) = (para_tela(&i), None),
+                    Err(e) => b.previa.erro = Some(bancada::motivo(&e)),
+                }
+            }
             Novidade::Dentro(de, l) => b.leu(&de, l),
             Novidade::Acabou => {
                 let resumo = b.resumo();
@@ -1505,6 +1514,15 @@ impl App {
                 let _ = s.send((q, Novidade::Dentro(l, r)));
                 app::awake();
             });
+        }
+        if let Some((p, o_que)) = b.falta_previa() {
+            let (s, lado) = (self.contar.clone(), (h - 200.0).clamp(400.0, 1400.0) * esc);
+            let feito = std::thread::Builder::new().name("prévia".into()).stack_size(32 << 20).spawn(move || {
+                let r = std::panic::catch_unwind(|| nucleo::escrita::previa(&p, &o_que, lado));
+                let _ = s.send((q, Novidade::Previa(r.unwrap_or(Err(Erro::Falhou("a prévia não pôde ser feita".into()))))));
+                app::awake();
+            });
+            b.previa.andando = feito.is_ok();
         }
         if let Some(a) = b.folhas.as_mut().filter(|a| a.fase == Fase::Pronta) {
             let vistas: Vec<usize> = b.celulas.iter().enumerate().filter(|(_, c)| c.pe() > 100.0 && c.y < h + 100.0).map(|x| x.0).collect();
@@ -2867,7 +2885,7 @@ impl App {
                 self.pref.destaque = !self.pref.destaque;
                 self.guardar_preferencias();
             }
-            Acao::Acrescentar | Acao::PastaInteira | Acao::Destino(true) | Acao::CriarDoCopiado => {}
+            Acao::Acrescentar | Acao::PastaInteira | Acao::Destino(true) | Acao::CriarDoCopiado | Acao::ImagemDaMarca => {}
             Acao::Nada | Acao::Escolher | Acao::SalvarComo | Acao::TarjarEm | Acao::Imprimir | Acao::AssinaturaImagem => {}
         }
     }
@@ -3113,8 +3131,21 @@ pub fn executar(eu: &Eu, acao: Acao) {
                 a.pedir(Pedido::Tarjar { areas: a.areas_tarjadas(), destino: livre(&d) });
             }
         }
+        Acao::ImagemDaMarca => {
+            if let Some(p) = escolher_arquivos("Imagem da marca-d'água", false, IMAGENS).first() {
+                let mut a = eu.borrow_mut();
+                match imagem::abrir(p).and_then(|i| imagem::codificar(&imagem::caber(i, 1600), "png", 100)) {
+                    Ok(b) => {
+                        if let Some(x) = a.bancada() {
+                            x.por_logo(nome(p), b);
+                        }
+                    }
+                    Err(e) => a.avisar(e.to_string()),
+                }
+            }
+        }
         Acao::AssinaturaImagem => {
-            let filtro = "Imagens\t*.{png,jpg,jpeg,webp,bmp,gif,tif,tiff,heic,heif,avif}";
+            let filtro = IMAGENS;
             if let Some(p) = escolher_arquivos("Imagem da assinatura", false, filtro).first() {
                 let mut a = eu.borrow_mut();
                 match imagem::abrir(p) {

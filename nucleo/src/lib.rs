@@ -9,6 +9,7 @@ pub mod comparar;
 pub mod conv;
 pub mod conversor;
 pub mod editor;
+pub mod escrita;
 pub mod extrair;
 pub mod ferramentas;
 pub mod folhas;

@@ -16,6 +16,7 @@ use nucleo::ferramentas::{
     EM_BRANCO, comprimir, em_branco, extrair, imagens_para_pdf, juntar, ler_intervalos, organizar, por_senha, problema_da_senha, separar, tirar_senha,
 };
 use nucleo::comparar::{Diferenca, comparar};
+use nucleo::escrita::{Cabecalho, Conteudo, Escrita, Marca, escrever};
 use nucleo::limpeza::{Limpar, limpar};
 use nucleo::reconhecer::Motores;
 use nucleo::renomear::{CAMPOS, Letras, ParaRenomear, Proposta, Regras, Renomeados, Separar, aplicar, data_no_nome, desfazer, erro_regex, ocupados, propor};
@@ -49,6 +50,10 @@ pub enum Qual {
     Comentar,
     Medir,
     Comparar,
+    /// Marca-d'água.
+    Marca,
+    /// Cabeçalho e rodapé.
+    Cabecalho,
     /// Limpar dados ocultos.
     Ocultos,
 }
@@ -79,6 +84,8 @@ impl Qual {
             Qual::Comentar => "Comentar",
             Qual::Medir => "Medir",
             Qual::Comparar => "Comparar versões",
+            Qual::Marca => "Marca-d'água",
+            Qual::Cabecalho => "Cabeçalho e rodapé",
             Qual::Ocultos => "Limpar dados ocultos",
         }
     }
@@ -115,6 +122,8 @@ impl Qual {
             Qual::Comentar => "Notas, sublinhado, riscado e formas",
             Qual::Comparar => "O que mudou entre dois PDFs",
             Qual::Medir => "Distância, perímetro e área, com escala",
+            Qual::Marca => "Texto ou imagem por cima das páginas",
+            Qual::Cabecalho => "Texto, data e número em todas as páginas",
             Qual::Ocultos => "Autor, datas, comentários e anexos",
         }
     }
@@ -141,6 +150,8 @@ impl Qual {
             Qual::Comentar => Icone::Comentar,
             Qual::Medir => Icone::Medir,
             Qual::Comparar => Icone::Comparar,
+            Qual::Marca => Icone::Marca,
+            Qual::Cabecalho => Icone::Cabecalho,
             Qual::Ocultos => Icone::Vassoura,
         }
     }
@@ -184,6 +195,11 @@ impl Qual {
         )
     }
 
+    /// Escreve por cima das páginas, e mostra antes como vai ficar.
+    pub fn escreve(self) -> bool {
+        matches!(self, Qual::Marca | Qual::Cabecalho)
+    }
+
     /// Começa do nada, sem um arquivo.
     pub fn sem_arquivo(self) -> bool {
         matches!(self, Qual::EmBranco | Qual::Copiado)
@@ -203,6 +219,9 @@ pub enum Ficha {
     Procurar,
     Trocar,
     Quantas,
+    Marca,
+    /// Um dos seis lugares: três no alto e três no pé.
+    Cabecalho(usize),
 }
 
 impl Ficha {
@@ -211,7 +230,7 @@ impl Ficha {
     }
     /// Aceita os botões de Número, Data e os outros.
     fn com_dados(self) -> bool {
-        matches!(self, Ficha::Antes | Ficha::Novo | Ficha::Depois | Ficha::Trocar)
+        matches!(self, Ficha::Antes | Ficha::Novo | Ficha::Depois | Ficha::Trocar | Ficha::Cabecalho(_))
     }
 }
 
@@ -236,6 +255,14 @@ pub enum Mudar {
     Dado(&'static str),
     Papel(usize),
     Deitada(bool),
+    Marca(&'static str),
+    ComImagem(bool),
+    Inclinada(bool),
+    Tamanho(usize),
+    Forca(usize),
+    CorDaMarca(usize),
+    LetraDoCabecalho(f32),
+    PularCapa,
     SemDados,
     SemComentarios,
     SemAnexos,
@@ -276,6 +303,15 @@ pub enum Bloco {
     Linha { titulo: &'static str, sub: String, botao: &'static str, acao: Acao },
 }
 
+/// Como a primeira página do primeiro arquivo vai ficar.
+#[derive(Default)]
+pub struct Previa {
+    pub imagem: Option<fltk::image::RgbImage>,
+    pub erro: Option<String>,
+    de: Option<(PathBuf, Escrita)>,
+    pub andando: bool,
+}
+
 pub struct Bancada {
     pub qual: Qual,
     pub itens: Vec<Item>,
@@ -300,6 +336,16 @@ pub struct Bancada {
     deitada: bool,
     quantas: String,
     limpar: Limpar,
+    marca: String,
+    /// O nome e os bytes da imagem escolhida.
+    logo: Option<(String, Vec<u8>)>,
+    com_imagem: bool,
+    inclinada: bool,
+    tamanho: usize,
+    forca: usize,
+    cor: usize,
+    cabecalho: Cabecalho,
+    pub previa: Previa,
     ultima: Ficha,
     para: Vec<ParaRenomear>,
     lido: bool,
@@ -360,7 +406,16 @@ impl Bancada {
             deitada: false,
             quantas: "1".into(),
             limpar: Limpar { dados: true, comentarios: true, anexos: true },
-            ultima: Ficha::Novo,
+            marca: "RASCUNHO".into(),
+            logo: None,
+            com_imagem: false,
+            inclinada: true,
+            tamanho: 1,
+            forca: 1,
+            cor: 0,
+            cabecalho: Cabecalho { letra: 9.0, ..Cabecalho::default() },
+            previa: Previa::default(),
+            ultima: if qual == Qual::Cabecalho { Ficha::Cabecalho(0) } else { Ficha::Novo },
             para: Vec::new(),
             lido: false,
             ocupados: HashSet::new(),
@@ -513,6 +568,8 @@ impl Bancada {
             Ficha::Procurar => &self.regras.procurar,
             Ficha::Trocar => &self.regras.trocar,
             Ficha::Quantas => &self.quantas,
+            Ficha::Marca => &self.marca,
+            Ficha::Cabecalho(i) => if i < 3 { &self.cabecalho.alto[i] } else { &self.cabecalho.pe[i - 3] },
         }
     }
 
@@ -532,6 +589,8 @@ impl Bancada {
             Ficha::Procurar => self.regras.procurar = v,
             Ficha::Trocar => self.regras.trocar = v,
             Ficha::Quantas => self.quantas = v,
+            Ficha::Marca => self.marca = v,
+            Ficha::Cabecalho(i) => *(if i < 3 { &mut self.cabecalho.alto[i] } else { &mut self.cabecalho.pe[i - 3] }) = v,
         }
         self.refazer();
     }
@@ -555,6 +614,46 @@ impl Bancada {
         let (_, w, h) = PAPEIS[self.papel];
         let (w, h) = (w * 72.0 / 25.4, h * 72.0 / 25.4);
         (if self.deitada { (h, w) } else { (w, h) }, self.quantas.trim().parse().ok().filter(|n| (1..=EM_BRANCO).contains(n)))
+    }
+
+    /// O que vai ser escrito em cada página.
+    fn escrita(&self) -> Escrita {
+        if self.qual == Qual::Cabecalho {
+            return Escrita::Cabecalho(Cabecalho { data: chrono::Local::now().format("%d/%m/%Y").to_string(), ..self.cabecalho.clone() });
+        }
+        let conteudo = match &self.logo {
+            Some(l) if self.com_imagem => Conteudo::Imagem(l.1.clone()),
+            _ => Conteudo::Texto(if self.com_imagem { String::new() } else { self.marca.clone() }),
+        };
+        Escrita::Marca(Marca {
+            conteudo,
+            inclinada: self.inclinada,
+            tamanho: [0.4, 0.6, 0.8][self.tamanho],
+            forca: [0.12, 0.25, 0.5][self.forca],
+            cor: [[0.35, 0.35, 0.35], [0.8, 0.1, 0.1], [0.1, 0.3, 0.75]][self.cor],
+        })
+    }
+
+    pub fn por_logo(&mut self, nome: String, png: Vec<u8>) {
+        self.limpar_resultado();
+        (self.logo, self.com_imagem) = (Some((nome, png)), true);
+    }
+
+    /// O que falta desenhar para a prévia estar em dia. Uma de cada vez, para quem digita não formar fila.
+    pub fn falta_previa(&mut self) -> Option<(PathBuf, Escrita)> {
+        if !self.qual.escreve() || self.previa.andando {
+            return None;
+        }
+        let Some(i) = self.itens.first() else {
+            self.previa = Previa::default();
+            return None;
+        };
+        let quer = (i.caminho.clone(), self.escrita());
+        if self.previa.de.as_ref() == Some(&quer) {
+            return None;
+        }
+        (self.previa.andando, self.previa.de) = (true, Some(quer.clone()));
+        Some(quer)
     }
 
     pub fn criar_em_branco(&self, destino: &Path) -> Result<PathBuf, Erro> {
@@ -594,11 +693,22 @@ impl Bancada {
             Mudar::Casas(c) => self.regras.casas = c,
             Mudar::PorData(p) => self.regras.por_data = p,
             Mudar::Dado(d) => {
-                let v = format!("{}{d}", self.valor(self.ultima));
+                let v = self.valor(self.ultima);
+                // Num cabeçalho, a data não gruda no texto
+                let vao = if self.qual == Qual::Cabecalho && !v.is_empty() && !v.ends_with(' ') { " " } else { "" };
+                let v = format!("{v}{vao}{d}");
                 self.escrever(self.ultima, v);
             }
             Mudar::Papel(p) => self.papel = p,
             Mudar::Deitada(d) => self.deitada = d,
+            Mudar::Marca(s) => self.marca = s.into(),
+            Mudar::ComImagem(c) => self.com_imagem = c,
+            Mudar::Inclinada(i) => self.inclinada = i,
+            Mudar::Tamanho(t) => self.tamanho = t,
+            Mudar::Forca(f) => self.forca = f,
+            Mudar::CorDaMarca(c) => self.cor = c,
+            Mudar::LetraDoCabecalho(l) => self.cabecalho.letra = l,
+            Mudar::PularCapa => self.cabecalho.pular_capa = !self.cabecalho.pular_capa,
             Mudar::SemDados => self.limpar.dados = !self.limpar.dados,
             Mudar::SemComentarios => self.limpar.comentarios = !self.limpar.comentarios,
             Mudar::SemAnexos => self.limpar.anexos = !self.limpar.anexos,
@@ -691,6 +801,8 @@ impl Bancada {
             Qual::Senha if self.tirar => format!("{base} - sem senha.pdf"),
             Qual::Senha => format!("{base} - com senha.pdf"),
             Qual::Ocultos => format!("{base} - limpo.pdf"),
+            Qual::Marca => format!("{base} - com marca.pdf"),
+            Qual::Cabecalho => format!("{base} - com cabeçalho.pdf"),
             Qual::Renomear => match self.propostas.get(i) {
                 Some(Proposta { problema: Some(p), .. }) => return Err(p.clone()),
                 Some(Proposta { nome, pasta: Some(p), .. }) => format!("{p}{}{nome}", std::path::MAIN_SEPARATOR),
@@ -787,6 +899,8 @@ impl Bancada {
             },
             Qual::Comparar => "Comparar".into(),
             Qual::Ocultos => if n > 1 { format!("Limpar {n} arquivos") } else { "Criar cópia limpa".into() },
+            Qual::Marca => if n > 1 { format!("Pôr a marca em {n} arquivos") } else { "Pôr a marca".into() },
+            Qual::Cabecalho => if n > 1 { format!("Escrever em {n} arquivos") } else { "Escrever nas páginas".into() },
             Qual::EmBranco => "Criar PDF".into(),
             _ => String::new(),
         }
@@ -807,6 +921,8 @@ impl Bancada {
                 Qual::Senha if self.tirar => !self.senha.is_empty(),
                 Qual::Senha => problema_da_senha(&self.senha).is_none() && self.senha == self.repetida,
                 Qual::Ocultos => self.limpar.dados || self.limpar.comentarios || self.limpar.anexos,
+                Qual::Marca => if self.com_imagem { self.logo.is_some() } else { !self.marca.trim().is_empty() },
+                Qual::Cabecalho => !self.cabecalho.vazio(),
                 Qual::Renomear => self.mudam() > 0 && erro_regex(&self.regras).is_none() && !self.falta_ler(),
                 _ => true,
             }
@@ -978,6 +1094,51 @@ impl Bancada {
                     texto("O PDF abre numa aba, para escrever, desenhar ou inserir páginas."),
                 ]);
             }
+            Qual::Marca => {
+                let tres = |l: [&'static str; 3], atual: usize, x: fn(usize) -> Mudar| escolhas(l.into_iter().enumerate().map(|(i, s)| (s, i == atual, x(i))).collect());
+                let mut c = vec![escolhas(vec![("Texto", !self.com_imagem, Mudar::ComImagem(false)), ("Imagem", self.com_imagem, Mudar::ComImagem(true))])];
+                if self.com_imagem {
+                    let sub = self.logo.as_ref().map_or("Um logotipo ou carimbo".into(), |l| l.0.clone());
+                    c.push(Bloco::Linha { titulo: "Imagem", sub, botao: if self.logo.is_some() { "Trocar" } else { "Escolher" }, acao: Acao::ImagemDaMarca });
+                } else {
+                    c.push(Bloco::Campo { rotulo: "Texto", ficha: Ficha::Marca, dica: "RASCUNHO".into(), erro: None });
+                    let prontos = [("Rascunho", "RASCUNHO"), ("Cópia", "CÓPIA"), ("Confidencial", "CONFIDENCIAL")];
+                    c.push(Bloco::Escolhas(prontos.iter().map(|(n, s)| (n.to_string(), self.marca == *s, m(Mudar::Marca(s)))).collect()));
+                }
+                r.push(c);
+                let mut c = vec![
+                    titulo("Tamanho"),
+                    tres(["Pequena", "Média", "Grande"], self.tamanho, Mudar::Tamanho),
+                    titulo("Intensidade"),
+                    tres(["Fraca", "Média", "Forte"], self.forca, Mudar::Forca),
+                    titulo("Posição"),
+                    escolhas(vec![("Inclinada", self.inclinada, Mudar::Inclinada(true)), ("Reta", !self.inclinada, Mudar::Inclinada(false))]),
+                ];
+                if !self.com_imagem {
+                    c.push(titulo("Cor"));
+                    c.push(tres(["Cinza", "Vermelho", "Azul"], self.cor, Mudar::CorDaMarca));
+                }
+                r.push(c);
+            }
+            Qual::Cabecalho => {
+                let campo = |rotulo, i| Bloco::Campo { rotulo, ficha: Ficha::Cabecalho(i), dica: String::new(), erro: None };
+                r.push(vec![
+                    texto("Acrescentar ao último campo usado:"),
+                    Bloco::Escolhas(nucleo::escrita::CAMPOS.iter().map(|(c, n)| (n.to_string(), false, m(Mudar::Dado(c)))).collect()),
+                ]);
+                r.push(vec![titulo("Cabeçalho"), campo("Esquerda", 0), campo("Meio", 1), campo("Direita", 2)]);
+                r.push(vec![titulo("Rodapé"), campo("Esquerda", 3), campo("Meio", 4), campo("Direita", 5)]);
+                let l = self.cabecalho.letra;
+                r.push(vec![
+                    titulo("Letra"),
+                    escolhas(vec![
+                        ("Pequena", l == 7.0, Mudar::LetraDoCabecalho(7.0)),
+                        ("Média", l == 9.0, Mudar::LetraDoCabecalho(9.0)),
+                        ("Grande", l == 12.0, Mudar::LetraDoCabecalho(12.0)),
+                    ]),
+                    Bloco::Chave { titulo: "Pular a primeira página", sub: "Para uma capa", ligada: self.cabecalho.pular_capa, acao: m(Mudar::PularCapa) },
+                ]);
+            }
             Qual::Ocultos => {
                 let l = &self.limpar;
                 let chave = |titulo, sub, ligada, x| Bloco::Chave { titulo, sub, ligada, acao: Acao::Mudar(x) };
@@ -1012,6 +1173,7 @@ impl Bancada {
             cada_pagina: self.cada_pagina,
             tirar: self.tirar,
             limpar: self.limpar,
+            escrita: self.escrita(),
             senha: self.senha.clone(),
             paginas: self.pedidas().unwrap_or_default(),
             intervalos: self.intervalos.trim().into(),
@@ -1038,6 +1200,7 @@ pub struct Trabalho {
     cada_pagina: bool,
     tirar: bool,
     limpar: Limpar,
+    escrita: Escrita,
     senha: String,
     paginas: Vec<usize>,
     intervalos: String,
@@ -1055,6 +1218,7 @@ pub enum Novidade {
     /// O resultado do conjunto, quando ele é um arquivo só.
     Conjunto(Feito),
     Comparou(Vec<Diferenca>),
+    Previa(Result<nucleo::Imagem, Erro>),
     Renomeou(Renomeados),
     Dentro(Vec<PathBuf>, Vec<ParaRenomear>),
     Acabou,
@@ -1131,6 +1295,8 @@ impl Trabalho {
                 r => r.map(so),
             },
             Qual::Senha => por_senha(p, &self.senha, &self.saida(p, " - com senha")).map(so),
+            Qual::Marca => escrever(p, &self.escrita, &self.saida(p, " - com marca")).map(so),
+            Qual::Cabecalho => escrever(p, &self.escrita, &self.saida(p, " - com cabeçalho")).map(so),
             Qual::Ocultos => {
                 let (s, r) = limpar(p, self.limpar, &self.saida(p, " - limpo"))?;
                 Ok((s.into_iter().collect(), r.frase()))

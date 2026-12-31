@@ -9,7 +9,7 @@ Aprovado pelo desenho "Ferramentas novas". O programa tinha poucas ferramentas p
 3. **Comentar** completo: sublinhar, riscar, nota, formas e a lista de comentários (feito).
 4. **Criar PDF**, **Limpar dados ocultos** e a tela Ferramentas nova (feito).
 5. **Comparar versões**: o que mudou entre dois PDFs (feito).
-6. **Marca-d'água, cabeçalho e rodapé**.
+6. **Marca-d'água, cabeçalho e rodapé** (feito).
 
 ## Barra
 
@@ -58,6 +58,14 @@ Aprovado pelo desenho "Ferramentas novas". O programa tinha poucas ferramentas p
 - O texto é comparado palavra por palavra no documento todo, então uma página que correu não conta como mudança. Cabeçalho e rodapé contam uma vez só.
 - Os desenhos são comparados como imagem. Onde o texto correu, eles são procurados no lugar para onde as palavras em volta foram.
 - Uma página escaneada é comparada só como imagem. Nenhum arquivo é alterado. Mudar as páginas do documento fecha a comparação.
+
+## Marca-d'água, cabeçalho e rodapé
+
+- Dois cartões em Páginas. Aceitam vários PDFs e fazem uma cópia de cada um; o original não muda.
+- A prévia é a primeira página do primeiro arquivo, feita pelo mesmo código que grava a cópia.
+- Marca-d'água: um texto ou uma imagem no meio de cada página, com tamanho, intensidade, posição e, no texto, cor.
+- Cabeçalho e rodapé: esquerda, meio e direita, com {página}, {total}, {data} e {arquivo}. Pode pular a primeira página. Um texto mais largo que a página encolhe.
+- Só entram as letras das línguas da Europa ocidental, que as fontes padrão do PDF têm; outra letra é avisada.
 
 ## Abas
 

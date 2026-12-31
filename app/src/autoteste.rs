@@ -1411,6 +1411,41 @@ fn ferramentas(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
     p.esperar("dizer que são iguais", |a| a.bancada().is_some_and(|b| b.resumo().is_some_and(|r| r.0.contains("iguais"))))?;
     p.foto("versões iguais")?;
 
+    // Marca-d'água em dois arquivos, com a prévia, e depois com uma imagem
+    let em_dia = |a: &mut App| a.bancada().is_some_and(|b| b.falta_previa().is_none() && !b.previa.andando && b.previa.imagem.is_some());
+    abrir_com(p, Qual::Marca, &[em("Contrato v1.pdf"), em("Ensaio.pdf")])?;
+    p.esperar("a prévia da marca", em_dia)?;
+    p.foto("marca-d'água")?;
+    p.clicar(&Acao::Mudar(Mudar::Marca("CÓPIA")))?;
+    p.clicar(&Acao::Mudar(Mudar::CorDaMarca(1)))?;
+    p.esperar("a prévia nova", em_dia)?;
+    p.foto("marca vermelha")?;
+    let l = p.fazer()?;
+    conferir(nomes(&l) == ["Contrato v1 - com marca.pdf", "Ensaio - com marca.pdf"], "a marca não saiu nos dois arquivos")?;
+    conferir(texto(&abrir(&l[1])?)?.matches("CÓPIA").count() == 5, "a marca não está em todas as páginas")?;
+    p.clicar(&Acao::Mudar(Mudar::ComImagem(true)))?;
+    conferir(p.clicar(&Acao::Comecar).is_err(), "uma marca sem imagem foi aceita")?;
+    let logo = nucleo::imagem::codificar(&nucleo::imagem::abrir(&em("Foto 1.png"))?, "png", 100)?;
+    p.eu.borrow_mut().bancada().ok_or(Erro::Cancelado)?.por_logo("Foto 1.png".into(), logo);
+    p.descansar();
+    p.esperar("a prévia da imagem", em_dia)?;
+    p.foto("marca de imagem")?;
+    conferir(p.fazer()?.len() == 2, "a marca de imagem não saiu")?;
+
+    // Cabeçalho e rodapé, com os campos que mudam em cada página
+    abrir_com(p, Qual::Cabecalho, &[em("Ensaio.pdf")])?;
+    conferir(p.clicar(&Acao::Comecar).is_err(), "um cabeçalho vazio foi aceito")?;
+    p.ficha(Ficha::Cabecalho(0), "Construtora Ação")?;
+    p.clicar(&Acao::Mudar(Mudar::Dado("{data}")))?;
+    let junto = p.eu.borrow_mut().bancada().is_some_and(|b| b.valor(Ficha::Cabecalho(0)) == "Construtora Ação {data}");
+    conferir(junto, "a data não entrou no campo certo")?;
+    p.ficha(Ficha::Cabecalho(5), "Folha {página} de {total}")?;
+    p.esperar("a prévia do cabeçalho", em_dia)?;
+    p.foto("cabeçalho e rodapé")?;
+    let l = p.fazer()?;
+    let s = texto(&abrir(l.first().ok_or(Erro::Falhou("o cabeçalho não saiu".into()))?)?)?;
+    conferir(nomes(&l) == ["Ensaio - com cabeçalho.pdf"] && s.contains("Folha 5 de 5") && s.matches("Construtora Ação").count() == 5, "o cabeçalho não está certo")?;
+
     // As que abrem o editor já no comando certo
     for (q, g, uso) in [
         (Qual::Inserir, Grupo::Paginas, None),

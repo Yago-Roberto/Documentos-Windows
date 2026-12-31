@@ -28,7 +28,7 @@ pub fn escala_da_folha(t: (f32, f32)) -> f32 {
 
 const GRUPOS: [(&str, &[Qual]); 6] = [
     ("Criar PDF", &[Qual::EmBranco, Qual::Copiado, Qual::Fotos]),
-    ("Páginas", &[Qual::Juntar, Qual::Dividir, Qual::Organizar, Qual::Inserir, Qual::Numerar, Qual::Cortar]),
+    ("Páginas", &[Qual::Juntar, Qual::Dividir, Qual::Organizar, Qual::Inserir, Qual::Numerar, Qual::Cortar, Qual::Cabecalho, Qual::Marca]),
     ("Revisar", &[Qual::Comentar, Qual::Medir, Qual::Comparar, Qual::Ler]),
     ("Assinar e preencher", &[Qual::Assinar, Qual::Formulario]),
     ("Proteger", &[Qual::Senha, Qual::Tarjar, Qual::Ocultos]),
@@ -110,7 +110,10 @@ impl App {
         let fim = match q {
             Qual::EmBranco => self.pintar_em_branco(&b, lista, alto),
             _ if q.paginas() => self.pintar_folhas(&mut b, lista, alto),
-            _ => self.pintar_itens(&b, lista, alto),
+            _ => {
+                let y = self.pintar_itens(&b, lista, alto);
+                if q.escreve() && !b.itens.is_empty() { self.pintar_previa(&mut b.previa, lista, y) } else { y }
+            }
         };
         self.soltar_corte();
         b.maximo.0 = (fim + b.rolagem + 24.0 - h).max(0.0);
@@ -257,17 +260,22 @@ impl App {
         if parado {
             let texto = if n > 0 { "Solte mais arquivos aqui ou clique para escolher" } else { "Solte os arquivos aqui ou clique para escolher" };
             let texto = if l.w < 420.0 { "Solte aqui ou clique para escolher" } else { texto };
-            if b.qual != Qual::Comparar || n < 2 {
+            // Com um arquivo, o lugar é da prévia: um botão basta, e soltar continua valendo na janela toda
+            let previa = b.qual.escreve() && n > 0;
+            if !previa && (b.qual != Qual::Comparar || n < 2) {
                 y = self.pintar_soltar(l, y, if n > 0 { 120.0 } else { 200.0 }, texto) + 16.0;
             }
             let mut x = l.x;
+            if previa {
+                x += self.botao(x, y, 32.0, "Acrescentar arquivos", Some(Icone::Abrir), Estilo::Comum, Acao::Acrescentar, "") + 8.0;
+            }
             if b.qual == Qual::Renomear {
                 x += self.botao(x, y, 32.0, "Escolher uma pasta inteira", Some(Icone::Pasta), Estilo::Comum, Acao::PastaInteira, "") + 8.0;
             }
             if n > 1 {
                 self.botao(x, y, 32.0, "Limpar a lista", None, Estilo::Comum, Acao::Mudar(Mudar::Limpar), "");
             }
-            if n > 1 || b.qual == Qual::Renomear {
+            if n > 1 || previa || b.qual == Qual::Renomear {
                 y += 32.0;
             }
         }
@@ -286,6 +294,22 @@ impl App {
         let s = self.tela.cabe(texto, NORMAL, 14.0, a.w - 24.0);
         self.tela.escrever(&s, a.cx(), a.cy() + 18.0, NORMAL, 14.0, t.texto, Lado::Centro);
         self.area(a, Acao::Acrescentar, "");
+        a.pe()
+    }
+
+    /// A página com o que vai ser escrito nela.
+    fn pintar_previa(&mut self, p: &mut crate::bancada::Previa, l: R, y: f32) -> f32 {
+        let t = self.tela.tema;
+        let y = y + 16.0;
+        if let Some(e) = &p.erro {
+            return y + self.tela.paragrafo(e, l.x, y, l.w, NORMAL, 14.0, t.erro, true);
+        }
+        let Some(i) = &mut p.imagem else { return y };
+        let (w, h) = (i.data_w() as f32, i.data_h() as f32);
+        let k = ((l.pe() - y - 24.0).max(320.0) / h).min(l.w / w);
+        let a = r(l.x + (l.w - w * k) / 2.0, y, w * k, h * k);
+        self.tela.imagem(i, a);
+        self.tela.moldura(a, 1.0, t.linha);
         a.pe()
     }
 

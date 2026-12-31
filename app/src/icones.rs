@@ -114,6 +114,8 @@ icones! {
     (Comparar, "item_compare_20_regular.svg", "item_compare_16_regular.svg"),
     (Acrescentar, "add_20_regular.svg", "add_16_regular.svg"),
     (Trocar, "arrow_swap_20_regular.svg", "arrow_swap_16_regular.svg"),
+    (Cabecalho, "document_header_footer_20_regular.svg", "document_header_footer_16_regular.svg"),
+    (Marca, "drop_20_regular.svg", "drop_16_regular.svg"),
     (Licenca, "document_ribbon_20_regular.svg", "document_ribbon_16_regular.svg"),
 }
 

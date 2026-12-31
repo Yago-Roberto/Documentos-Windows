@@ -4,10 +4,11 @@ Leitor, editor e conversor de PDF para Windows, sem instalação e sem internet.
 [Documentos](https://github.com/Yago-Roberto/Documentos), do Android, e cuida do PDF e dos arquivos que o Office e o AutoCAD
 não abrem.
 
-**Situação:** versão 0.1.1. Lê e edita: abas, busca, marca-texto, caneta, texto, assinatura, formulários, tarja e impressão.
-As ferramentas juntam, dividem, organizam, comprimem, reconhecem texto, põem e tiram senha e renomeiam em lote, e o conversor
-troca o formato de vários arquivos de uma vez. O que o programa faz está no
-[desenho](docs/superpowers/specs/2026-12-30-documentos-windows-design.md).
+**Situação:** versão 0.1.1. Lê e edita: abas, busca, comentários, formas, medidas com escala, páginas, assinatura, formulários, tarja e impressão.
+As ferramentas criam, juntam, dividem, organizam, comparam e comprimem PDFs, reconhecem texto, põem marca-d'água, cabeçalho e
+senha, limpam dados ocultos e renomeiam em lote, e o conversor troca o formato de vários arquivos de uma vez. O que o programa faz
+está no [desenho](docs/superpowers/specs/2026-12-30-documentos-windows-design.md) e nas
+[ferramentas novas](docs/superpowers/specs/2026-12-31-ferramentas-novas-design.md).
 
 ## Baixar
 
@@ -30,7 +31,8 @@ O programa procura a pasta `motores` ao lado do executável.
 
 ## Estrutura
 
-- `nucleo/`: tudo que não tem tela. `editor.rs`, `tarja.rs` e `ferramentas.rs` mudam PDFs; `conversor.rs` converte, com os
+- `nucleo/`: tudo que não tem tela. `editor.rs`, `tarja.rs` e `ferramentas.rs` mudam PDFs; `comparar.rs` acha o que mudou entre
+  dois; `escrita.rs` põe marca-d'água, cabeçalho e números; `conversor.rs` converte, com os
   formatos em `conv/`; `ocr.rs` e `reconhecer.rs` leem texto em digitalizações e fotos; `gravar.rs` protege os arquivos.
 - `app/`: a janela, em FLTK. `janela.rs` guarda o estado e as ações, `pintura.rs` desenha as telas, `motor.rs` é a thread de
   cada documento, `bancada.rs` faz o trabalho das ferramentas e do conversor, `oficina.rs` desenha as telas deles e `guardado.rs` cuida dos recentes e das preferências.
