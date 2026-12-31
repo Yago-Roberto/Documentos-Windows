@@ -326,6 +326,19 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     p.abrir(&pdf);
     p.pronta()?;
     let (b, w, h) = p.foto("leitor")?;
+    {
+        // Com o Mica, a aba da frente e a barra de comandos têm a mesma transparência
+        let a = p.eu.borrow();
+        let l = a.opacas();
+        let opaco = |x: f32, y: f32| {
+            let (x, y) = (a.tela.p(x), a.tela.p(y));
+            l.iter().any(|c| x >= c[0] && x < c[0] + c[2] && y >= c[1] && y < c[1] + c[3])
+        };
+        let v = a.vista();
+        if opaco(100.0, 20.0) || opaco(100.0, 60.0) || !opaco(v.cx(), v.cy()) {
+            return falha("a aba da frente e a barra de comandos não combinam com o Mica");
+        }
+    }
     let escuros = b.chunks(3).filter(|c| c[0] < 100).count();
     if escuros < 100 {
         return falha(format!("a página não apareceu: só {escuros} pontos escuros em {w} x {h}"));

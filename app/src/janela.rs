@@ -34,7 +34,7 @@ use guardado::{self, Escolha, Pastas, Preferencias, Recente};
 use crate::aba::{Aba, Fase, Ferramenta, PONTO, Posta};
 use crate::bancada::{self, Bancada, Estado, Ficha, Mudar, Novidade, Qual, Tarefa};
 use crate::motor::{Motor, Pedido, Querer, Resposta, Tocado};
-use crate::tela::{FIXA, NORMAL, R, RAIO_GRANDE, Tela, cor, para_tela, r};
+use crate::tela::{FIXA, NORMAL, R, Tela, cor, para_tela, r};
 use crate::win::{self, Botao};
 
 /// Um texto maior que isto trava a janela.
@@ -467,7 +467,7 @@ impl App {
             }
             if let Ok(mut a) = e.try_borrow_mut() {
                 if a.mica {
-                    win::passar_vidro(app::graphics_context(), j.w(), j.h(), &a.opacas(), RAIO_GRANDE * a.tela.esc, a.tela.tema.fundo);
+                    win::passar_vidro(app::graphics_context(), j.w(), j.h(), &a.opacas(), a.tela.tema.fundo);
                 }
                 a.inteiro = false;
             }

@@ -564,7 +564,7 @@ mod sistema {
     }
 
     /// Passa o que a janela acabou de desenhar para a forma que deixa o Mica aparecer: o GDI não grava transparência.
-    pub fn passar_vidro(dc: *mut c_void, w: i32, h: i32, opacas: &[[i32; 4]], raio: f32, fundo: u32) {
+    pub fn passar_vidro(dc: *mut c_void, w: i32, h: i32, opacas: &[[i32; 5]], fundo: u32) {
         const SRCCOPY: u32 = 0x00CC_0020;
         if w <= 0 || h <= 0 {
             return;
@@ -583,7 +583,7 @@ mod sistema {
                 if BitBlt(mem, 0, 0, w, h, dc, 0, 0, SRCCOPY) != 0 {
                     GdiFlush();
                     let px = std::slice::from_raw_parts_mut(pontos.cast::<u8>(), w as usize * h as usize * 4);
-                    guardado::aparencia::vidro(px, w, opacas, raio, fundo);
+                    guardado::aparencia::vidro(px, w, opacas, fundo);
                     BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
                 }
                 SelectObject(mem, velho);
@@ -647,7 +647,7 @@ mod sistema {
     pub fn tem_mica(_: *mut c_void) -> bool {
         false
     }
-    pub fn passar_vidro(_: *mut c_void, _: i32, _: i32, _: &[[i32; 4]], _: f32, _: u32) {}
+    pub fn passar_vidro(_: *mut c_void, _: i32, _: i32, _: &[[i32; 5]], _: u32) {}
     pub fn vestir(_: *mut c_void, _: bool, _: bool, _: u32) -> bool {
         false
     }

@@ -33,6 +33,11 @@ pub enum Estilo {
     Desligado,
 }
 
+/// Onde começam as abas: na mesma linha da borda esquerda do documento.
+const ABAS: f32 = 48.0;
+/// O raio da curva no pé da aba da frente.
+const PE: f32 = 6.0;
+
 /// O ícone e a cor de cada tipo de arquivo.
 pub fn icone_do_tipo(e: &str, escuro: bool) -> (Icone, Cor) {
     let (i, claro, noite) = match e {
@@ -198,7 +203,11 @@ impl App {
         let t = self.tela.tema;
         self.tela.cheio(r(0.0, 0.0, w + 1.0, h + 1.0), t.fundo);
         let c = self.conteudo();
-        self.tela.contornado(c, RAIO_GRANDE, t.camada, t.linha, 1.0);
+        if let Lugar::Documento(_) = self.lugar {
+            self.tela.redondo(c, RAIO_GRANDE, t.camada);
+        } else {
+            self.tela.contornado(c, RAIO_GRANDE, t.camada, t.linha, 1.0);
+        }
         let dentro = r(c.x + 1.0, c.y + 1.0, w - c.x - 1.0, h - c.y - 1.0);
         match self.lugar {
             Lugar::Recentes => self.pintar_recentes(),
@@ -272,8 +281,19 @@ impl App {
     }
 
     /// As partes da janela que o Mica não atravessa, em pontos reais.
-    pub fn opacas(&self) -> Vec<[i32; 4]> {
-        std::iter::once(self.conteudo()).chain(self.flutuam.iter().copied()).map(|a| self.tela.px(a)).map(|(x, y, w, h)| [x, y, w, h]).collect()
+    pub fn opacas(&self) -> Vec<[i32; 5]> {
+        let raio = self.tela.p(RAIO_GRANDE);
+        let c = self.conteudo();
+        // A aba da frente e a barra de comandos são uma peça só: o Mica aparece nas duas, ou em nenhuma
+        let conteudo = match self.lugar {
+            Lugar::Documento(_) => (r(c.x, c.y + 48.0, c.w, c.h - 48.0), 0),
+            _ => (c, raio),
+        };
+        let px = |(a, raio): (R, i32)| {
+            let (x, y, w, h) = self.tela.px(a);
+            [x, y, w, h, raio]
+        };
+        std::iter::once(conteudo).chain(self.flutuam.iter().map(|a| (*a, raio))).map(px).collect()
     }
 
     fn pintar_menu(&mut self, h: f32) {
@@ -314,13 +334,13 @@ impl App {
         let botoes = self.botoes_da_janela(w);
         let n = self.abas.len();
         // Ficam livres o botão de abrir, 40 para arrastar a janela e os botões dela
-        let espaco = w - 48.0 - 38.0 - 40.0 - 46.0 * botoes.len() as f32;
+        let espaco = w - ABAS - 38.0 - 40.0 - 46.0 * botoes.len() as f32;
         let quantas = n.min((espaco / 38.0) as usize).max(1);
         let cada = (espaco / quantas as f32 - 2.0).min(246.0);
         // Se nem todas cabem, a aba da frente continua à vista
         let de = self.indice().map_or(0, |i| (i + 1).saturating_sub(quantas));
         let l: Vec<_> = self.abas.iter().skip(de).take(quantas).map(|a| (a.id, a.nome(), a.situacao.alterado)).collect();
-        let mut x = 48.0;
+        let mut x = ABAS;
         let mut livres = Vec::new();
         self.tela.recortar(r(0.0, 0.0, w, BARRA + 1.0));
         for (id, nome, mudado) in l {
@@ -328,7 +348,7 @@ impl App {
             let a = r(x, 6.0, cada, BARRA - 6.0);
             let c = if ativa { t.texto } else { t.apagado };
             if ativa {
-                self.tela.contornado(r(a.x, a.y, a.w, a.h + 20.0), RAIO_GRANDE, t.camada, t.linha, 1.0);
+                self.pintar_aba_da_frente(a);
             } else if self.passa(&a) {
                 self.tela.redondo(r(a.x, a.y, a.w, a.h - 3.0), RAIO, t.alto);
             }
@@ -389,6 +409,25 @@ impl App {
         if self.moldura {
             let l = livres.into_iter().map(|a| self.tela.px(a)).map(|(x, y, w, h)| [x, y, w, h]).collect();
             win::zonas(self.tela.p(BARRA), l, maximizar);
+        }
+    }
+
+    /// O fundo da aba da frente, que se abre no pé para encostar na barra de comandos.
+    fn pintar_aba_da_frente(&mut self, a: R) {
+        let t = self.tela.tema;
+        self.tela.redondo(r(a.x, a.y, a.w, a.h + 20.0), RAIO_GRANDE, t.camada);
+        let primeira = a.x <= ABAS;
+        if primeira {
+            // Na ponta esquerda, a aba desce reta: sem o pé e sem o canto redondo do conteúdo, que fariam um degrau
+            draw::push_no_clip();
+            self.tela.cheio(r(a.x, a.pe() - PE, RAIO_GRANDE, PE + RAIO_GRANDE), t.camada);
+            draw::pop_clip();
+        }
+        for (x, bola) in [(a.x - PE, a.x - 2.0 * PE), (a.dir(), a.dir())].into_iter().skip(primeira.into()) {
+            self.tela.recortar(r(x, a.pe() - PE, PE, PE));
+            self.tela.cheio(r(x, a.pe() - PE, PE, PE), t.camada);
+            self.tela.redondo(r(bola, a.pe() - 2.0 * PE, 2.0 * PE, 2.0 * PE), PE, t.fundo);
+            draw::pop_clip();
         }
     }
 

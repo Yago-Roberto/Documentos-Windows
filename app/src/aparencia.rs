@@ -124,12 +124,12 @@ pub fn tema(escuro: bool, d: Destaque) -> Tema {
     Tema { primaria, na_primaria, cont: mistura(primaria, t.cartao, if escuro { 0.22 } else { 0.14 }), ..t }
 }
 
-/// Dá transparência ao fundo da janela para o Mica aparecer (BGRA). Dentro das áreas [opacas] nada muda; fora, cada cor vira a
+/// Dá transparência ao fundo da janela para o Mica aparecer (BGRA). Dentro das áreas [opacas], com o raio dos cantos no
+/// fim, nada muda; fora, cada cor vira a
 /// de maior transparência que, sobre [fundo], daria a mesma cor: texto e botões ficam como estavam e o fundo some.
-pub fn vidro(px: &mut [u8], larg: i32, opacas: &[[i32; 4]], raio: f32, fundo: Cor) {
+pub fn vidro(px: &mut [u8], larg: i32, opacas: &[[i32; 5]], fundo: Cor) {
     let b = [fundo & 255, fundo >> 8 & 255, fundo >> 16 & 255].map(|v| v as f32);
     let cru = [b[0] as u8, b[1] as u8, b[2] as u8];
-    let r = raio.ceil() as i32;
     let grava = |p: &mut [u8], a: f32| {
         let alfa = (a * 255.0).round().clamp(0.0, 255.0);
         for i in 0..3 {
@@ -144,7 +144,7 @@ pub fn vidro(px: &mut [u8], larg: i32, opacas: &[[i32; 4]], raio: f32, fundo: Co
             // Um canto de uma área pode estar no meio de outra: vale a que cobre mais
             let mut cobertura: Option<f32> = None;
             let mut fim = x + 1;
-            for [cx, cy, cw, ch] in opacas.iter().filter(|c| x >= c[0] && x < c[0] + c[2] && y >= c[1] && y < c[1] + c[3]) {
+            for &[cx, cy, cw, ch, r] in opacas.iter().filter(|c| x >= c[0] && x < c[0] + c[2] && y >= c[1] && y < c[1] + c[3]) {
                 let (dx, dy) = ((x - cx).min(cx + cw - 1 - x), (y - cy).min(cy + ch - 1 - y));
                 if dx >= r || dy >= r {
                     // O miolo: até a borda direita, ou até o canto dela
@@ -152,6 +152,7 @@ pub fn vidro(px: &mut [u8], larg: i32, opacas: &[[i32; 4]], raio: f32, fundo: Co
                     fim = if dy >= r { cx + cw } else { cx + cw - r }.clamp(x + 1, larg);
                     break;
                 }
+                let raio = r as f32;
                 let d = ((raio - dx as f32 - 0.5).powi(2) + (raio - dy as f32 - 0.5).powi(2)).sqrt();
                 cobertura = Some(cobertura.unwrap_or(0.0).max((raio + 0.5 - d).clamp(0.0, 1.0)));
             }
@@ -239,7 +240,7 @@ mod testes {
                 })
                 .collect();
             let mut px = crua.clone();
-            vidro(&mut px, w, &[[10, 8, 20, 18]], 5.0, p.fundo);
+            vidro(&mut px, w, &[[10, 8, 20, 18, 5]], p.fundo);
             for (i, q) in px.chunks_exact(4).enumerate() {
                 let (x, y) = (i as i32 % w, i as i32 / w);
                 let volta = (0..3).fold(0, |s, k| {
@@ -263,9 +264,18 @@ mod testes {
         let c = 0x2C2C2Cu32.to_le_bytes();
         let mut px = [c[0], c[1], c[2], 0].repeat(20 * 20);
         // O canto da segunda área cai no meio da primeira
-        vidro(&mut px, 20, &[[0, 0, 40, 40], [8, 8, 10, 10]], 4.0, ESCURO.fundo);
+        vidro(&mut px, 20, &[[0, 0, 40, 40, 4], [8, 8, 10, 10, 4]], ESCURO.fundo);
         assert_eq!(px[(8 * 20 + 8) * 4 + 3], 255);
         assert_eq!(px[3], 14, "o canto da primeira fica quase transparente");
+    }
+
+    #[test]
+    fn vidro_sem_raio_tem_canto_reto() {
+        let c = ESCURO.camada.to_le_bytes();
+        let mut px = [c[0], c[1], c[2], 0].repeat(10 * 10);
+        vidro(&mut px, 10, &[[2, 2, 8, 8, 0]], ESCURO.fundo);
+        assert_eq!(px[(2 * 10 + 2) * 4 + 3], 255);
+        assert!(px[(10 + 2) * 4 + 3] < 20);
     }
 
     #[test]
