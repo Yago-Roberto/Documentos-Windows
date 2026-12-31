@@ -7,6 +7,7 @@ mod aba;
 mod autoteste;
 mod bancada;
 mod folhas;
+mod medir;
 mod janela;
 mod motor;
 mod oficina;

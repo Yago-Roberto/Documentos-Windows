@@ -404,14 +404,14 @@ impl App {
     // ---------- Desenho ----------
 
     /// Uma caixa que abre uma lista. Devolve a largura.
-    fn opcao(&mut self, x: f32, cy: f32, texto: &str, f: Folha, dica: &'static str) -> f32 {
+    pub fn opcao(&mut self, x: f32, cy: f32, texto: &str, acao: Acao, dica: &'static str) -> f32 {
         let t = self.tela.tema;
         let a = r(x, cy - 16.0, self.tela.largura(texto, NORMAL, 14.0) + 44.0, 32.0);
         let fundo = if self.passa(&a) { t.alto } else { t.controle };
         self.tela.controle(a, fundo, t.borda, t.borda_baixo, 1.0);
         self.tela.escrever(texto, a.x + 11.0, cy, NORMAL, 14.0, t.texto, Lado::Esquerda);
         self.tela.icone(Icone::Baixo, a.dir() - 16.0, cy, 12.0, t.apagado);
-        self.area(a, Acao::Folha(f), dica);
+        self.area(a, acao, dica);
         a.w
     }
 
@@ -430,9 +430,9 @@ impl App {
                 let largo = a.w > 860.0;
                 x = titulo(self, Icone::Numerar, if largo { "Numerar" } else { "" }, x);
                 let canto = CANTOS.iter().find(|c| c.1 == self.numera.canto).map_or("", |c| c.0);
-                x += self.opcao(x, cy, canto, Folha::EscolherCanto, "Onde o número fica") + 8.0;
+                x += self.opcao(x, cy, canto, Acao::Folha(Folha::EscolherCanto), "Onde o número fica") + 8.0;
                 let e = self.exemplo(self.numera.formato);
-                x += self.opcao(x, cy, &e, Folha::EscolherFormato, "O que escrever") + 16.0;
+                x += self.opcao(x, cy, &e, Acao::Folha(Folha::EscolherFormato), "O que escrever") + 16.0;
                 if largo {
                     self.tela.escrever("Começar em", x, cy, NORMAL, 14.0, t.texto, Lado::Esquerda);
                     x += self.tela.largura("Começar em", NORMAL, 14.0) + 8.0;

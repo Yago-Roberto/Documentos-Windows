@@ -97,6 +97,11 @@ icones! {
     (Copiar, "copy_20_regular.svg", "copy_16_regular.svg"),
     (Colar, "clipboard_paste_20_regular.svg", "clipboard_paste_16_regular.svg"),
     (Sobre, "info_20_regular.svg", "info_16_regular.svg"),
+    (Distancia, "line_20_regular.svg", "line_20_regular.svg"),
+    (Perimetro, "shapes_20_regular.svg", "shapes_16_regular.svg"),
+    (Area, "data_area_20_regular.svg", "data_area_20_regular.svg"),
+    (Prender, "resize_20_regular.svg", "resize_16_regular.svg"),
+    (Exportar, "arrow_export_ltr_20_regular.svg", "arrow_export_ltr_16_regular.svg"),
     (Licenca, "document_ribbon_20_regular.svg", "document_ribbon_16_regular.svg"),
 }
 

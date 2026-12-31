@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use nucleo::editor::{Campo, Cor, Editor};
 use nucleo::folhas::Numeracao;
 use nucleo::leitor::{Aberto, Destino, abrir, links, lista, recorte};
+use nucleo::medidas::{Medida, Tipo};
 use nucleo::mupdf::{DisplayList, Rect};
 use nucleo::pdf::{Acerto, ItemSumario, letras, sumario, tamanhos};
 use nucleo::selecao::TextoDaPagina;
@@ -47,6 +48,11 @@ pub enum Pedido {
     Folhas(Mudanca),
     CopiarFolhas { paginas: Vec<usize>, cortar: bool },
     Extrair { paginas: Vec<usize>, destino: PathBuf },
+    Medir { pagina: usize, tipo: Tipo, pontos: Vec<(f32, f32)>, escala: f32 },
+    /// Refaz todas as medidas nesta escala.
+    Escala(f32),
+    /// Os traços do desenho da página, para as medidas se prenderem.
+    Linhas(usize),
     /// Desenha uma página para a impressora. [lado] é o tamanho maior, em pontos da imagem.
     Imprimir { pagina: usize, lado: f32, volta: Sender<Result<Imagem, Erro>> },
 }
@@ -108,6 +114,8 @@ pub enum Resposta {
     Mudou(Situacao),
     /// O número, a ordem ou o tamanho das páginas mudou.
     Folhas { tamanhos: Vec<(f32, f32)>, sumario: Vec<ItemSumario>, depois: Depois, situacao: Situacao },
+    Medidas(Vec<Medida>),
+    Linhas(usize, Vec<[f32; 4]>),
     Copiou { folhas: Vec<u8>, paginas: Vec<usize>, cortar: bool },
     Extraiu(Result<PathBuf, Erro>),
     Tocado { pagina: usize, x: f32, y: f32, o_que: Tocado },
@@ -178,6 +186,8 @@ struct Oficina<'a> {
     listas: Vec<(usize, u64, DisplayList)>,
     busca: Option<(u64, String, usize)>,
     paginas: usize,
+    /// As que a janela já conhece.
+    medidas: Vec<Medida>,
 }
 
 fn retangulo(a: [f32; 4]) -> Rect {
@@ -193,7 +203,9 @@ impl<'a> Oficina<'a> {
         let t = tamanhos(&doc)?;
         let paginas = t.len();
         avisar(Resposta::Abriu { tamanhos: t, sumario: sumario(&doc), pdf: matches!(doc, Aberto::Pdf(_)) });
-        Ok(Oficina { doc, fila, avisar, versao: 0, listas: Vec::new(), busca: None, paginas })
+        let mut o = Oficina { doc, fila, avisar, versao: 0, listas: Vec::new(), busca: None, paginas, medidas: Vec::new() };
+        o.contar_medidas();
+        Ok(o)
     }
 
     fn trabalhar(&mut self, recebe: &Receiver<Pedido>) {
@@ -341,6 +353,17 @@ impl<'a> Oficina<'a> {
         } else {
             (self.avisar)(Resposta::Mudou(situacao));
         }
+        self.contar_medidas();
+    }
+
+    fn contar_medidas(&mut self) {
+        if let Aberto::Pdf(e) = &self.doc
+            && let Ok(l) = e.medidas()
+            && l != self.medidas
+        {
+            self.medidas = l.clone();
+            (self.avisar)(Resposta::Medidas(l));
+        }
     }
 
     fn tocar(&mut self, pagina: usize, x: f32, y: f32) -> Result<Tocado, Erro> {
@@ -381,6 +404,14 @@ impl<'a> Oficina<'a> {
             Pedido::Imagem { pagina, png, area } => self.mudar(|e| e.imagem(pagina, &png, retangulo(area))),
             Pedido::Preencher { pagina, x, y, valor } => self.mudar(|e| e.preencher_campo(pagina, x, y, &valor)),
             Pedido::Apagar { pagina, indice } => self.mudar(|e| e.apagar_anotacao(pagina, indice)),
+            Pedido::Medir { pagina, tipo, pontos, escala } => self.mudar(|e| e.medir(pagina, tipo, &pontos, escala)),
+            Pedido::Escala(k) => self.mudar(|e| e.trocar_escala(k)),
+            Pedido::Linhas(p) => {
+                if let Aberto::Pdf(e) = &self.doc {
+                    // Sem as linhas, os pontos só não se prendem
+                    (self.avisar)(Resposta::Linhas(p, e.linhas(p).unwrap_or_default()));
+                }
+            }
             Pedido::Desfazer => self.mudar(Editor::desfazer),
             Pedido::Refazer => self.mudar(Editor::refazer),
             Pedido::Tocar { pagina, x, y } => match self.tocar(pagina, x, y) {

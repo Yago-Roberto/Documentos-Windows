@@ -36,8 +36,6 @@ pub enum Estilo {
 
 /// Onde começam as abas: na mesma linha da borda esquerda do documento.
 const ABAS: f32 = 48.0;
-/// O raio da curva no pé da aba da frente.
-const PE: f32 = 6.0;
 
 /// O ícone e a cor de cada tipo de arquivo.
 pub fn icone_do_tipo(e: &str, escuro: bool) -> (Icone, Cor) {
@@ -205,11 +203,7 @@ impl App {
         let t = self.tela.tema;
         self.tela.cheio(r(0.0, 0.0, w + 1.0, h + 1.0), t.fundo);
         let c = self.conteudo();
-        if let Lugar::Documento(_) = self.lugar {
-            self.tela.redondo(c, RAIO_GRANDE, t.camada);
-        } else {
-            self.tela.contornado(c, RAIO_GRANDE, t.camada, t.linha, 1.0);
-        }
+        self.tela.contornado(c, RAIO_GRANDE, t.camada, t.linha, 1.0);
         let dentro = r(c.x + 1.0, c.y + 1.0, w - c.x - 1.0, h - c.y - 1.0);
         match self.lugar {
             Lugar::Recentes => self.pintar_recentes(),
@@ -286,7 +280,7 @@ impl App {
     pub fn opacas(&self) -> Vec<[i32; 5]> {
         let raio = self.tela.p(RAIO_GRANDE);
         let c = self.conteudo();
-        // A aba da frente e a barra de comandos são uma peça só: o Mica aparece nas duas, ou em nenhuma
+        // O Mica também aparece na barra de comandos do documento
         let conteudo = match self.lugar {
             Lugar::Documento(_) => (r(c.x, c.y + 48.0, c.w, c.h - 48.0), 0),
             _ => (c, raio),
@@ -337,8 +331,8 @@ impl App {
         let n = self.abas.len();
         // Ficam livres o botão de abrir, 40 para arrastar a janela e os botões dela
         let espaco = w - ABAS - 38.0 - 40.0 - 46.0 * botoes.len() as f32;
-        let quantas = n.min((espaco / 38.0) as usize).max(1);
-        let cada = (espaco / quantas as f32 - 2.0).min(246.0);
+        let quantas = n.min((espaco / 40.0) as usize).max(1);
+        let cada = (espaco / quantas as f32 - 4.0).min(246.0);
         // Se nem todas cabem, a aba da frente continua à vista
         let de = self.indice().map_or(0, |i| (i + 1).saturating_sub(quantas));
         let l: Vec<_> = self.abas.iter().skip(de).take(quantas).map(|a| (a.id, a.nome(), a.situacao.alterado)).collect();
@@ -347,12 +341,13 @@ impl App {
         self.tela.recortar(r(0.0, 0.0, w, BARRA + 1.0));
         for (id, nome, mudado) in l {
             let ativa = self.lugar == Lugar::Documento(id);
-            let a = r(x, 6.0, cada, BARRA - 6.0);
+            // Solta de tudo em volta, com os quatro cantos iguais
+            let a = r(x, 5.0, cada, BARRA - 10.0);
             let c = if ativa { t.texto } else { t.apagado };
             if ativa {
-                self.pintar_aba_da_frente(a);
+                self.tela.contornado(a, RAIO_GRANDE, t.controle, t.linha, 1.0);
             } else if self.passa(&a) {
-                self.tela.redondo(r(a.x, a.y, a.w, a.h - 3.0), RAIO, t.alto);
+                self.tela.redondo(a, RAIO_GRANDE, t.alto);
             }
             let (i, ci) = icone_do_tipo(&extensao(&nome), t.escuro);
             self.tela.icone(i, if cada < 60.0 { a.cx() } else { a.x + 18.0 }, a.cy(), 16.0, ci);
@@ -379,10 +374,10 @@ impl App {
                 self.tela.icone(Icone::Fechar, b.cx(), b.cy(), 12.0, c);
                 self.area(b, Acao::FecharAba(id), "Fechar (Ctrl+W)");
             }
-            x += cada + 2.0;
+            x += cada + 4.0;
         }
         draw::pop_clip();
-        let b = r(x + 4.0, 7.0, 32.0, 28.0);
+        let b = r(x, 6.0, 32.0, 28.0);
         self.botao_em(b, "", Some(Icone::Abrir), Estilo::Simples, Acao::Escolher, "Abrir arquivo (Ctrl+O)");
         livres.push(b);
         let maior = self.janela.maximize_active();
@@ -411,25 +406,6 @@ impl App {
         if self.moldura {
             let l = livres.into_iter().map(|a| self.tela.px(a)).map(|(x, y, w, h)| [x, y, w, h]).collect();
             win::zonas(self.tela.p(BARRA), l, maximizar);
-        }
-    }
-
-    /// O fundo da aba da frente, que se abre no pé para encostar na barra de comandos.
-    fn pintar_aba_da_frente(&mut self, a: R) {
-        let t = self.tela.tema;
-        self.tela.redondo(r(a.x, a.y, a.w, a.h + 20.0), RAIO_GRANDE, t.camada);
-        let primeira = a.x <= ABAS;
-        if primeira {
-            // Na ponta esquerda, a aba desce reta: sem o pé e sem o canto redondo do conteúdo, que fariam um degrau
-            draw::push_no_clip();
-            self.tela.cheio(r(a.x, a.pe() - PE, RAIO_GRANDE, PE + RAIO_GRANDE), t.camada);
-            draw::pop_clip();
-        }
-        for (x, bola) in [(a.x - PE, a.x - 2.0 * PE), (a.dir(), a.dir())].into_iter().skip(primeira.into()) {
-            self.tela.recortar(r(x, a.pe() - PE, PE, PE));
-            self.tela.cheio(r(x, a.pe() - PE, PE, PE), t.camada);
-            self.tela.redondo(r(bola, a.pe() - 2.0 * PE, 2.0 * PE, 2.0 * PE), PE, t.fundo);
-            draw::pop_clip();
         }
     }
 
@@ -689,7 +665,7 @@ impl App {
         self.pintar_barra(i, &fase, pdf);
         self.pintar_status(i, &fase);
         if self.abas[i].busca.aberta {
-            self.pintar_busca(i, m);
+            self.pintar_busca(i, self.vista());
         }
     }
 
@@ -761,11 +737,14 @@ impl App {
             }
         }
         let mut dir = w - 12.0;
+        let estreita = pdf && w < 860.0;
         if pronta && pdf {
-            dir -= self.largura_botao("Salvar", true);
+            // Numa janela estreita, os grupos precisam do lugar: Salvar fica só com o ícone, e Imprimir, no menu
+            let texto = if estreita { "" } else { "Salvar" };
+            dir -= if estreita { 32.0 } else { self.largura_botao(texto, true) };
             // Sem mudanças o botão fica apagado, mas Salvar como continua no menu
             let e = if s.alterado { Estilo::Primario } else { Estilo::Desligado };
-            self.botao(dir, y + 2.0, 32.0, "Salvar", Some(Icone::Salvar), e, Acao::Salvar, "Salvar por cima do arquivo (Ctrl+S)");
+            self.botao(dir, y + 2.0, 32.0, texto, Some(Icone::Salvar), e, Acao::Salvar, "Salvar por cima do arquivo (Ctrl+S)");
             dir -= 6.0;
         }
         let mais = if self.lista.as_ref().is_some_and(|l| l.itens.iter().any(|i| i.2 == Acao::Imprimir)) { Estilo::Ligado } else { Estilo::Simples };
@@ -774,6 +753,9 @@ impl App {
             (Icone::Imprimir, Estilo::Simples, Acao::Imprimir, "Imprimir (Ctrl+P)"),
             (Icone::Buscar, Estilo::Simples, Acao::Buscar, "Pesquisar (Ctrl+F)"),
         ] {
+            if estreita && acao == Acao::Imprimir {
+                continue;
+            }
             dir -= 36.0;
             self.botao(dir, y, 36.0, "", Some(ic), e, acao, d);
             dir -= 4.0;
@@ -802,6 +784,7 @@ impl App {
         self.tela.contornado(a, RAIO, t.cartao, t.linha, 1.0);
         let comandos: &[(Icone, &str, Acao)] = match self.grupo {
             Some(Grupo::Paginas) => return self.pintar_grupo_das_folhas(i, a),
+            Some(Grupo::Medir) => return self.pintar_grupo_medir(i, a),
             Some(Grupo::Comentar) => &[
                 (Icone::Marcar, "Marcar", Acao::Usar(Ferramenta::Marcar)),
                 (Icone::Caneta, "Caneta", Acao::Usar(Ferramenta::Caneta)),
@@ -937,6 +920,11 @@ impl App {
         };
         let lw = self.tela.largura(&s, NORMAL, 12.0) + 16.0;
         escrito(self, r(a.x + 4.0, cy - 12.0, lw, 24.0), &s, Acao::IrPara, "Ir para página (Ctrl+G)");
+        if let Some(s) = self.dica_do_medir(i) {
+            let x = a.x + lw + 24.0;
+            let s = self.tela.cabe(s, NORMAL, 12.0, (trilho.x - 90.0 - x).max(0.0));
+            self.tela.escrever(&s, x, cy, NORMAL, 12.0, t.texto, Lado::Esquerda);
+        }
     }
 
     fn pintar_paginas(&mut self, i: usize) {
@@ -1051,8 +1039,12 @@ impl App {
                 self.pintar_numero(i, *p, q);
             }
         }
+        self.pintar_medindo(i, &visiveis);
         draw::pop_clip();
 
+        if self.largura_lateral() > 0.0 {
+            self.pintar_medidas(i, r(v.dir(), m.y, m.dir() - v.dir(), m.h));
+        }
         if let Some(b) = self.barra_de_rolagem() {
             // Fina, até o mouse chegar perto
             let perto = self.mouse.0 > v.dir() - 16.0 && v.tem(self.mouse.0, self.mouse.1);
@@ -1322,7 +1314,7 @@ fn lugar<'a>(visiveis: &[(usize, R)], a: &'a Aba, p: usize) -> Option<(R, Option
 }
 
 /// Só a parte da área que aparece.
-fn cortado(a: R, m: &R) -> R {
+pub fn cortado(a: R, m: &R) -> R {
     let (x, y) = (a.x.max(m.x), a.y.max(m.y));
     r(x, y, a.dir().min(m.dir()) - x, a.pe().min(m.pe()) - y)
 }

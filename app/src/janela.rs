@@ -34,6 +34,7 @@ use guardado::{self, Escolha, Pastas, Preferencias, Recente};
 use crate::folhas::{Copiadas, Folha};
 use crate::aba::{Aba, Fase, Ferramenta, PONTO, Posta};
 use crate::bancada::{self, Bancada, Estado, Ficha, Mudar, Novidade, Qual, Tarefa};
+use crate::medir::Medir;
 use crate::motor::{Depois, Motor, Pedido, Querer, Resposta, Tocado};
 use crate::tela::{FIXA, NORMAL, R, Tela, cor, para_tela, r};
 use crate::win::{self, Botao};
@@ -77,17 +78,25 @@ pub enum Lugar {
 pub enum Grupo {
     Comentar,
     Paginas,
+    Medir,
     Assinar,
     Proteger,
 }
 
 impl Grupo {
-    pub const TODOS: [(Grupo, &str); 4] = [(Grupo::Comentar, "Comentar"), (Grupo::Paginas, "Páginas"), (Grupo::Assinar, "Assinar"), (Grupo::Proteger, "Proteger")];
+    pub const TODOS: [(Grupo, &str); 5] = [
+        (Grupo::Comentar, "Comentar"),
+        (Grupo::Paginas, "Páginas"),
+        (Grupo::Medir, "Medir"),
+        (Grupo::Assinar, "Assinar"),
+        (Grupo::Proteger, "Proteger"),
+    ];
 
     fn da(f: Ferramenta) -> Grupo {
         match f {
             Ferramenta::Marcar | Ferramenta::Caneta | Ferramenta::Texto => Grupo::Comentar,
             Ferramenta::Numerar | Ferramenta::Cortar => Grupo::Paginas,
+            Ferramenta::Medir(_) => Grupo::Medir,
             Ferramenta::Tarjar => Grupo::Proteger,
         }
     }
@@ -108,6 +117,7 @@ pub enum Acao {
     /// Mostra os comandos de um grupo; de novo, esconde.
     Grupo(Grupo),
     Folha(Folha),
+    Medir(Medir),
     Usar(Ferramenta),
     PorCor(usize),
     Espessura(f32),
@@ -183,6 +193,9 @@ pub enum Uso {
     Recentes,
     Busca,
     IrPara,
+    /// A escala do desenho, e o tamanho real de uma distância marcada.
+    Escala,
+    Real,
     Senha(u64),
     /// Caixa de texto nova na página.
     Escrever { pagina: usize, x: f32, y: f32 },
@@ -253,6 +266,8 @@ enum Arraste {
     Assinatura,
     /// Uma página em Organizar.
     Folha { de: usize, x: f32, y: f32, andou: bool },
+    /// Apertou para marcar um ponto; arrastar e soltar marca o outro.
+    Medir { x: f32, y: f32 },
     /// Apertou sem arrastar ainda: pode virar um toque.
     Toque { x: f32, y: f32 },
 }
@@ -294,6 +309,8 @@ pub struct App {
     pub grupo: Option<Grupo>,
     pub copiadas: Option<Copiadas>,
     pub numera: Numeracao,
+    /// As medidas se prendem nas linhas do desenho.
+    pub prende: bool,
     pub cores: [usize; 3],
     pub espessura: f32,
     pub letra: f32,
@@ -433,6 +450,7 @@ impl App {
             assina: None,
             aviso: None,
             grupo: Some(Grupo::Comentar),
+            prende: true,
             copiadas: None,
             numera: Numeracao { canto: Canto { em_cima: false, lado: 2 }, formato: Formato::De, comeco: 1 },
             cores: [0, 2, 5],
@@ -707,7 +725,7 @@ impl App {
 
     pub fn vista(&self) -> R {
         let (m, p) = (self.mesa(), self.largura_painel());
-        r(m.x + p, m.y, m.w - p, m.h)
+        r(m.x + p, m.y, m.w - p - self.largura_lateral(), m.h)
     }
 
     pub fn indice(&self) -> Option<usize> {
@@ -1008,6 +1026,15 @@ impl App {
                 self.largar_campo(false);
                 if certo {
                     self.pagina_digitada(&v);
+                }
+            }
+            Some(u @ (Uso::Escala | Uso::Real)) => {
+                self.dialogo = None;
+                self.largar_campo(false);
+                match u {
+                    _ if !certo => self.desistir_da_escala(),
+                    Uso::Escala => self.escala_digitada(&v),
+                    _ => self.real_digitado(&v),
                 }
             }
             Some(Uso::Senha(id)) => {
@@ -1516,6 +1543,16 @@ impl App {
                     self.avisar("As páginas mudaram. Marque de novo os trechos a tarjar.");
                 }
             }
+            Resposta::Medidas(l) => {
+                // As mesmas medidas em outra escala: alguém desfez ou refez a troca
+                let trocou = l.len() == a.medidas.len() && l.iter().zip(&a.medidas).any(|(n, v)| n.escala != v.escala);
+                let delas = l.last().map(|m| m.escala);
+                a.escala = if trocou { delas } else { a.escala.or(delas) };
+                a.medidas = l;
+            }
+            Resposta::Linhas(p, l) => {
+                a.linhas.insert(p, Some(l));
+            }
             Resposta::Copiou { folhas, paginas, cortar } => self.copiou(id, folhas, paginas, cortar),
             Resposta::Extraiu(Ok(p)) => self.avisar(format!("Criado {}. O original não mudou.", nome(&p))),
             Resposta::Extraiu(Err(e)) => self.dizer("Não foi possível criar o arquivo", e.to_string(), vec![("Fechar", Acao::Voltar)]),
@@ -1763,6 +1800,10 @@ impl App {
             Some(Ferramenta::Caneta) => self.arraste = Some(Arraste::Caneta { pagina: i, pontos: vec![(px, py)] }),
             Some(Ferramenta::Texto) => self.digitar(Uso::Escrever { pagina: i, x: px, y: (py - letra * 0.7).max(0.0) }, ""),
             Some(Ferramenta::Numerar) => {}
+            Some(Ferramenta::Medir(_)) => {
+                self.arraste = Some(Arraste::Medir { x, y });
+                self.marcar_ponto(x, y, cliques);
+            }
             Some(Ferramenta::Cortar) => {
                 a.corte = None;
                 self.arraste = Some(Arraste::Tarja { pagina: i, de: (px, py), ate: (px, py) });
@@ -1808,6 +1849,9 @@ impl App {
             self.sujo = true;
         }
         let (v, duas) = (self.vista(), self.pref.duas);
+        if matches!(self.arraste, None | Some(Arraste::Medir { .. })) && self.folhas().is_some_and(|a| matches!(a.ferramenta, Some(Ferramenta::Medir(_)))) {
+            self.apontar(x, y);
+        }
         if self.arraste.is_none() {
             return self.escolher_cursor(agora);
         }
@@ -1938,6 +1982,13 @@ impl App {
         }
         let (v, duas) = (self.vista(), self.pref.duas);
         let (marca, caneta, espessura) = (fracoes(CORES[self.cores[0]].1), fracoes(CORES[self.cores[1]].1), self.espessura);
+        if let Arraste::Medir { x: x0, y: y0 } = arraste {
+            let comecou = self.folhas().is_some_and(|a| a.ferramenta == Some(Ferramenta::Medir(nucleo::medidas::Tipo::Distancia)) && a.medindo.pontos.is_some());
+            if comecou && (x - x0).hypot(y - y0) > 12.0 {
+                self.marcar_ponto(x, y, 0);
+            }
+            return;
+        }
         let Some(a) = self.folhas() else { return };
         match arraste {
             Arraste::Selecao { .. } if a.ferramenta == Some(Ferramenta::Marcar) => {
@@ -1993,7 +2044,7 @@ impl App {
                 Some(a) => match (a.pagina_em(x, y, &v, duas), a.ferramenta) {
                     _ if a.posta.is_some() => Cursor::Move,
                     (None, _) => Cursor::Default,
-                    (Some(_), Some(Ferramenta::Caneta | Ferramenta::Tarjar | Ferramenta::Cortar)) => Cursor::Cross,
+                    (Some(_), Some(Ferramenta::Caneta | Ferramenta::Tarjar | Ferramenta::Cortar | Ferramenta::Medir(_))) => Cursor::Cross,
                     (Some(_), Some(Ferramenta::Texto)) => Cursor::Insert,
                     (Some(_), Some(Ferramenta::Numerar)) => Cursor::Default,
                     (Some((i, q)), _) => {
@@ -2043,6 +2094,13 @@ impl App {
         if m.tem(x, y) && x < v.x {
             let max = (a.altura_painel(painel) - m.h).max(0.0);
             a.rolagem_painel = (a.rolagem_painel + dy * 60.0).clamp(0.0, max);
+            return;
+        }
+        if m.tem(x, y) && x >= v.dir() {
+            let max = self.indice().map_or(0.0, |i| (self.altura_das_medidas(i) - m.h).max(0.0));
+            if let Some(a) = self.aba() {
+                a.rolagem_medidas = (a.rolagem_medidas + dy * 60.0).clamp(0.0, max);
+            }
             return;
         }
         // O campo aberto na página não acompanha a rolagem
@@ -2180,6 +2238,16 @@ impl App {
             return None;
         }
         let a = self.folhas()?;
+        if a.medindo.pontos.is_some() {
+            match k {
+                Key::Enter | Key::KPEnter => return Some(Acao::Medir(Medir::Terminar)),
+                Key::BackSpace => {
+                    self.tirar_ponto();
+                    return None;
+                }
+                _ => {}
+            }
+        }
         if k == Key::Delete && a.anotacao.is_some() {
             return Some(Acao::ApagarAnotacao);
         }
@@ -2220,6 +2288,9 @@ impl App {
     fn voltar(&mut self) {
         self.sujo = true;
         if self.dialogo.take().is_some() {
+            if self.uso == Some(Uso::Real) {
+                self.desistir_da_escala();
+            }
             self.largar_campo(false);
             self.saindo = false;
             if let Some(a) = self.aba() {
@@ -2237,6 +2308,9 @@ impl App {
             return;
         }
         let Some(a) = self.aba() else { return };
+        if a.medindo.pontos.take().is_some() {
+            return;
+        }
         if a.anotacao.take().is_some() || a.selecao.take().is_some() || a.posta.take().is_some() {
             return;
         }
@@ -2254,6 +2328,7 @@ impl App {
             a.escolhidas.clear();
         }
         a.ferramenta = None;
+        a.largar_medida();
         self.acertar_rolagem();
     }
 
@@ -2362,10 +2437,12 @@ impl App {
                     a.ferramenta = a.ferramenta.filter(|f| fica == Some(Grupo::da(*f)));
                     a.posta = a.posta.take().filter(|_| fica == Some(Grupo::Assinar));
                     a.corte = None;
+                    a.largar_medida();
                 }
                 self.acertar_rolagem();
             }
             Acao::Folha(f) => self.agir_nas_folhas(f),
+            Acao::Medir(m) => self.agir_no_medir(m),
             Acao::Usar(f) => {
                 self.grupo = Some(Grupo::da(f));
                 if self.aba().is_some_and(|a| a.busca.aberta) {
@@ -2374,8 +2451,13 @@ impl App {
                 if let Some(a) = self.folhas() {
                     a.ferramenta = (a.ferramenta != Some(f)).then_some(f);
                     (a.selecao, a.anotacao, a.posta, a.corte) = (None, None, None, None);
+                    a.largar_medida();
                 }
                 self.acertar_rolagem();
+                // Medir na escala errada engana: na primeira vez, a pergunta vem antes
+                if matches!(f, Ferramenta::Medir(_)) && self.aba().is_some_and(|a| a.escala.is_none() && a.ferramenta.is_some()) {
+                    self.agir_no_medir(Medir::EscolherEscala);
+                }
             }
             Acao::PorCor(c) => {
                 let f = self.aba().and_then(|a| a.ferramenta);
@@ -2712,6 +2794,7 @@ impl App {
             a.limitar(&v, duas);
             let minis = if painel == 'm' { a.minis_visiveis(&mesa) } else { Vec::new() };
             a.pedir_desenhos(&v, duas, esc, &minis);
+            a.pedir_linhas(&v, duas);
         }
     }
 
@@ -2837,7 +2920,8 @@ fn escolher_pasta(titulo: &str) -> Option<PathBuf> {
 fn escolher_destino(sugestao: &Path) -> Option<PathBuf> {
     let mut d = dialog::NativeFileChooser::new(dialog::FileDialogType::BrowseSaveFile);
     d.set_title("Salvar como");
-    d.set_filter("PDF\t*.pdf");
+    let tipo = sugestao.extension().map_or("pdf".to_string(), |e| e.to_string_lossy().to_lowercase());
+    d.set_filter(&if tipo == "pdf" { "PDF\t*.pdf".to_string() } else { format!("Tabela\t*.{tipo}") });
     d.set_option(dialog::FileDialogOptions::SaveAsConfirm);
     if let Some(p) = sugestao.parent() {
         let _ = d.set_directory(&p);
@@ -2850,12 +2934,12 @@ fn escolher_destino(sugestao: &Path) -> Option<PathBuf> {
     if p.as_os_str().is_empty() {
         return None;
     }
-    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case(&tipo)) {
         return Some(p);
     }
-    // Com o ".pdf" acrescentado o nome é outro, e o Windows não perguntou por ele
+    // Com a extensão acrescentada o nome é outro, e o Windows não perguntou por ele
     let mut n = p.into_os_string();
-    n.push(".pdf");
+    n.push(format!(".{tipo}"));
     Some(livre(Path::new(&n)))
 }
 
@@ -2978,6 +3062,12 @@ pub fn executar(eu: &Eu, acao: Acao) {
             };
             if let Some(d) = sugestao.and_then(|p| escolher_destino(&p)) {
                 eu.borrow_mut().extrair_para(&d);
+            }
+        }
+        Acao::Medir(Medir::Exportar) => {
+            let sugestao = eu.borrow_mut().nome_da_tabela();
+            if let Some(d) = sugestao.and_then(|p| escolher_destino(&p)) {
+                eu.borrow_mut().exportar_para(&d);
             }
         }
         a => eu.borrow_mut().agir(a),

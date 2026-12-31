@@ -5,15 +5,17 @@ Aprovado pelo desenho "Ferramentas novas". O programa tinha poucas ferramentas p
 ## Entregas, nesta ordem
 
 1. Barra em grupos e grupo **Páginas** (feito).
-2. **Medir**: distância, perímetro e área, com escala, prender nas linhas, lista e CSV.
+2. **Medir**: distância, perímetro e área, com escala, prender nas linhas, lista e CSV (feito).
 3. **Comentar** completo: sublinhar, riscar, nota, formas e a lista de comentários.
 4. **Criar PDF**, **Limpar dados ocultos** e a tela Ferramentas nova.
+5. **Comparar versões**: o que mudou entre dois PDFs.
+6. **Marca-d'água, cabeçalho e rodapé**.
 
 ## Barra
 
 - Linha 1: miniaturas, grupos, desfazer, refazer, pesquisar, imprimir, mais, salvar.
 - Linha 2: comandos do grupo aberto. Clicar de novo no grupo esconde a linha.
-- Um grupo só aparece quando funciona: Medir entra com a entrega 2.
+- Um grupo só aparece quando funciona.
 
 ## Páginas
 
@@ -24,6 +26,17 @@ Aprovado pelo desenho "Ferramentas novas". O programa tinha poucas ferramentas p
 - Numerar e cortar mostram na página como ela vai ficar antes de aplicar.
 - Cortar esconde a margem, mas o conteúdo continua no arquivo. A tela avisa; para apagar de vez existe a tarja.
 - Depois de uma tarja, as páginas só mudam com o arquivo salvo, porque a tarja guarda o número da página.
+
+## Medir
+
+- Cada medida é uma anotação de cota do PDF, com a escala dentro. Outros leitores também a mostram, e o arquivo aberto de novo lembra das medidas.
+- Na primeira medida o programa pergunta a escala: medir na escala errada engana sem ninguém perceber.
+- A escala vem de uma lista, digitada ou tirada de uma distância conhecida. Trocar a escala pergunta se refaz as medidas que já existem.
+- Prender leva o ponto ao canto ou à linha mais perto. Só funciona em desenho vetorial, não em digitalizado.
+
+## Abas
+
+As abas são pílulas soltas, com os quatro cantos iguais. Encostadas na barra de comandos, elas deixavam cortes na quina.
 
 ## Fora por enquanto
 

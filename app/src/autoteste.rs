@@ -11,12 +11,14 @@ use std::time::{Duration, Instant};
 use fltk::{app, draw, enums::Key, prelude::*};
 use nucleo::editor::{Campo, Editor};
 use nucleo::ferramentas::por_senha;
+use nucleo::medidas::Tipo;
 use nucleo::pdf::{abrir, desenhar, html_para_pdf, texto};
 use nucleo::{Erro, ocr::Ocr};
 
 use crate::aba::{Aba, Fase, Ferramenta};
 use crate::bancada::{Estado, Ficha, Mudar, Qual};
 use crate::folhas::Folha;
+use crate::medir::Medir;
 use crate::janela::{Acao, App, Evento, Grupo, Lugar, Uso, executar, volta};
 use crate::motor::Pedido;
 use crate::tela::R;
@@ -329,7 +331,7 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     p.pronta()?;
     let (b, w, h) = p.foto("leitor")?;
     {
-        // Com o Mica, a aba da frente e a barra de comandos têm a mesma transparência
+        // O Mica aparece na barra de título e na de comandos, e nunca atrás das páginas
         let a = p.eu.borrow();
         let l = a.opacas();
         let opaco = |x: f32, y: f32| {
@@ -338,7 +340,7 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
         };
         let v = a.vista();
         if opaco(100.0, 20.0) || opaco(100.0, 60.0) || !opaco(v.cx(), v.cy()) {
-            return falha("a aba da frente e a barra de comandos não combinam com o Mica");
+            return falha("o Mica não aparece onde devia");
         }
     }
     let escuros = b.chunks(3).filter(|c| c[0] < 100).count();
@@ -609,6 +611,8 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     p.esperar("o erro do arquivo quebrado", |a| a.aba().is_some_and(|a| matches!(a.fase, Fase::Erro(_))))?;
 
     folhas(&mut p, docs)?;
+    medir(&mut p, docs)?;
+    larguras(&mut p)?;
     ferramentas(&mut p, docs)?;
 
     // Recentes, janela única e fim
@@ -766,7 +770,143 @@ fn folhas(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
         return falha("os números não foram para o arquivo");
     }
 
-    // Em qualquer largura, os comandos ficam dentro da faixa e nenhum encobre outro
+    p.eu.borrow_mut().grupo = Some(Grupo::Comentar);
+    Ok(())
+}
+
+/// Uma planta em A3 deitada, com uma sala de 400 por 200 pontos.
+fn planta(p: &Path) -> Result<(), Erro> {
+    let c = "3 w 200 300 400 200 re S 600 300 300 200 re S 1 w 200 200 m 900 200 l S";
+    let s = format!(
+        "%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+         3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 1191 842]/Contents 4 0 R>>endobj\n\
+         4 0 obj<</Length {}>>stream\n{c}\nendstream endobj\ntrailer<</Root 1 0 R/Size 5>>\n%%EOF\n",
+        c.len()
+    );
+    Ok(std::fs::write(p, s)?)
+}
+
+/// O grupo Medir: a escala, prender nas linhas, a lista, a tabela e desfazer.
+fn medir(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
+    let f = docs.join("Prancha.pdf");
+    planta(&f)?;
+    p.abrir(&f);
+    p.esperar("abrir a prancha", |a| a.aba().is_some_and(|a| a.fase == Fase::Pronta && !a.folhas.is_empty()))?;
+    p.clicar(&Acao::Grupo(Grupo::Medir))?;
+    executar(&p.eu, Acao::Ajustar { inteira: true });
+    p.foto("medir")?;
+    // Na primeira vez, a escala vem antes
+    p.clicar(&Acao::Usar(Ferramenta::Medir(Tipo::Distancia)))?;
+    p.foto("escolher a escala")?;
+    p.clicar(&Acao::Medir(Medir::PorEscala(50.0)))?;
+    p.esperar("as linhas do desenho", |a| a.aba().is_some_and(|a| a.linhas.get(&0).is_some_and(|l| l.is_some())))?;
+    // Do papel para a tela, um pouco fora do canto: a linha puxa o ponto
+    let em = |p: &Prova, x: f32, y: f32| -> Result<(f32, f32), Erro> {
+        let q = p.pagina()?;
+        let k = p.da_aba(|a| a.zoom)? * crate::aba::PONTO;
+        Ok((q.x + x * k + 3.0, q.y + (842.0 - y) * k - 3.0))
+    };
+    let valores = |p: &Prova| p.da_aba(|a| a.medidas.iter().map(|m| m.valor()).collect::<Vec<_>>());
+    let confere = |p: &Prova, certos: &[&str]| -> Result<(), Erro> {
+        p.descansar();
+        let l = valores(p)?;
+        if l == certos { Ok(()) } else { falha(format!("as medidas deram {l:?}, e não {certos:?}")) }
+    };
+    let (a, b) = (em(p, 200.0, 300.0)?, em(p, 600.0, 300.0)?);
+    let v = p.versao();
+    p.clicar_em(a.0, a.1);
+    p.mandar(Evento::Moveu { x: b.0, y: b.1 });
+    p.foto("medindo uma distância")?;
+    p.clicar_em(b.0, b.1);
+    p.mudou("medir a distância", v)?;
+    confere(p, &["7,06 m"])?;
+    // Arrastar de um ponto ao outro também mede
+    let v = p.versao();
+    let (a, b) = (em(p, 600.0, 500.0)?, em(p, 900.0, 500.0)?);
+    p.arrastar(a, b);
+    p.mudou("medir arrastando", v)?;
+    confere(p, &["7,06 m", "5,29 m"])?;
+    p.clicar(&Acao::Usar(Ferramenta::Medir(Tipo::Area)))?;
+    let cantos = [(200.0, 300.0), (600.0, 300.0), (600.0, 500.0), (200.0, 500.0)];
+    for c in cantos {
+        let c = em(p, c.0, c.1)?;
+        p.clicar_em(c.0, c.1);
+    }
+    p.foto("medindo uma área")?;
+    let v = p.versao();
+    let c = em(p, 200.0, 300.0)?;
+    p.clicar_em(c.0, c.1);
+    p.mudou("fechar a área", v)?;
+    confere(p, &["7,06 m", "5,29 m", "24,89 m²"])?;
+    // Backspace tira o ponto errado, Enter termina e Esc desiste
+    p.clicar(&Acao::Usar(Ferramenta::Medir(Tipo::Perimetro)))?;
+    for c in [cantos[0], cantos[1], cantos[2], (900.0, 200.0)] {
+        let c = em(p, c.0, c.1)?;
+        p.clicar_em(c.0, c.1);
+    }
+    let v = p.versao();
+    p.mandar(Evento::Tecla { tecla: Key::BackSpace, ctrl: false, shift: false });
+    p.mandar(Evento::Tecla { tecla: Key::Enter, ctrl: false, shift: false });
+    p.mudou("terminar o perímetro", v)?;
+    confere(p, &["7,06 m", "5,29 m", "24,89 m²", "10,58 m"])?;
+    p.clicar_em(c.0, c.1);
+    p.mandar(Evento::Tecla { tecla: Key::Escape, ctrl: false, shift: false });
+    if p.da_aba(|a| a.medindo.pontos.is_some() || a.ferramenta.is_none())? {
+        return falha("Esc não largou só a medida começada");
+    }
+    p.foto("medidas")?;
+
+    // Escala tirada de uma distância conhecida: a sala tem 14 m, e não 7
+    executar(&p.eu, Acao::Medir(Medir::Calibrar));
+    let (a, b) = (em(p, 200.0, 500.0)?, em(p, 600.0, 500.0)?);
+    p.clicar_em(a.0, a.1);
+    p.clicar_em(b.0, b.1);
+    p.escrever("14,11 m")?;
+    p.foto("distância conhecida")?;
+    p.clicar(&Acao::Confirmar)?;
+    p.foto("refazer as medidas")?;
+    let v = p.versao();
+    p.clicar(&Acao::Medir(Medir::Refazer))?;
+    p.mudou("refazer as medidas", v)?;
+    confere(p, &["14,11 m", "10,58 m", "99,56 m²", "21,17 m"])?;
+    let v = p.versao();
+    executar(&p.eu, Acao::Desfazer);
+    p.mudou("desfazer a escala", v)?;
+    confere(p, &["7,06 m", "5,29 m", "24,89 m²", "10,58 m"])?;
+
+    if p.da_aba(|a| a.escala)? != Some(50.0) {
+        return falha("desfazer não voltou a escala do botão");
+    }
+
+    // A lista leva à medida, e Delete a exclui
+    if p.eu.borrow().largura_lateral() > 0.0 {
+        p.clicar(&Acao::Medir(Medir::Escolher(1)))?;
+    } else {
+        executar(&p.eu, Acao::Medir(Medir::Escolher(1)));
+    }
+    p.foto("medida escolhida")?;
+    let v = p.versao();
+    p.mandar(Evento::Tecla { tecla: Key::Delete, ctrl: false, shift: false });
+    p.mudou("excluir a medida", v)?;
+    confere(p, &["7,06 m", "24,89 m²", "10,58 m"])?;
+    let csv = p.eu.borrow_mut().nome_da_tabela().ok_or(Erro::Falhou("a tabela não tem nome".into()))?;
+    p.eu.borrow_mut().exportar_para(&csv);
+    let t = std::fs::read_to_string(&csv)?;
+    if !csv.ends_with("Prancha - medidas.csv") || t.lines().count() != 4 || !t.contains("Área 1;1;1:50;21,16") {
+        return falha(format!("a tabela de medidas saiu assim: {t}"));
+    }
+    executar(&p.eu, Acao::Salvar);
+    p.esperar("salvar as medidas", |a| a.aba().is_some_and(|a| !a.situacao.alterado))?;
+    // Aberto de novo, o arquivo lembra das medidas e da escala
+    let id = p.da_aba(|a| a.id)?;
+    executar(&p.eu, Acao::FecharAba(id));
+    p.abrir(&f);
+    p.esperar("as medidas do arquivo", |a| a.aba().is_some_and(|a| a.medidas.len() == 3 && a.escala == Some(50.0)))?;
+    Ok(())
+}
+
+/// Em qualquer largura, os comandos ficam dentro da faixa e nenhum encobre outro.
+fn larguras(p: &mut Prova) -> Result<(), Erro> {
     let antes = p.eu.borrow().tamanho();
     for w in [720f32, 860.0, 1000.0, 1200.0] {
         p.redimensionar(w.min(antes.0), antes.1.min(700.0));
@@ -774,6 +914,7 @@ fn folhas(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
             (Grupo::Comentar, Some(Ferramenta::Caneta)),
             (Grupo::Proteger, Some(Ferramenta::Tarjar)),
             (Grupo::Assinar, None),
+            (Grupo::Medir, Some(Ferramenta::Medir(Tipo::Area))),
             (Grupo::Paginas, None),
             (Grupo::Paginas, Some(Ferramenta::Numerar)),
             (Grupo::Paginas, Some(Ferramenta::Cortar)),

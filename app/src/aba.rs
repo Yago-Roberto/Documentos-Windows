@@ -10,9 +10,11 @@ use fltk::image::RgbImage;
 use fltk::text::TextBuffer;
 use nucleo::Imagem;
 use nucleo::arquivo::nome;
+use nucleo::medidas::{Medida, Tipo};
 use nucleo::pdf::{Acerto, ItemSumario};
 
 use crate::bancada::Qual;
+use crate::medir::Medindo;
 use crate::motor::{Conteudo, Motor, Pedido, Querer, Situacao};
 use crate::tela::{R, r};
 
@@ -43,6 +45,7 @@ pub enum Ferramenta {
     Tarjar,
     Numerar,
     Cortar,
+    Medir(Tipo),
 }
 
 pub struct Desenhada {
@@ -98,6 +101,13 @@ pub struct Aba {
     pub ancora: usize,
     /// A parte da página que o corte deixa.
     pub corte: Option<(usize, R)>,
+    pub medidas: Vec<Medida>,
+    pub rolagem_medidas: f32,
+    pub medindo: Medindo,
+    /// Quantas vezes o real é maior que o papel. Sem escolher, as medidas são as do papel.
+    pub escala: Option<f32>,
+    /// Os traços do desenho de cada página, ou nada se eles ainda não chegaram.
+    pub linhas: HashMap<usize, Option<Vec<[f32; 4]>>>,
     pub posta: Option<Posta>,
     /// Anotação tocada: página, número e lugar.
     pub anotacao: Option<(usize, usize, R)>,
@@ -137,6 +147,11 @@ impl Aba {
             escolhidas: BTreeSet::new(),
             ancora: 0,
             corte: None,
+            medidas: Vec::new(),
+            rolagem_medidas: 0.0,
+            medindo: Medindo::default(),
+            escala: None,
+            linhas: HashMap::new(),
             posta: None,
             anotacao: None,
             texto: None,
@@ -165,6 +180,8 @@ impl Aba {
 
     pub fn esquecer_conteudos(&mut self) {
         self.conteudos.clear();
+        self.linhas.clear();
+        self.largar_medida();
         self.pedidos.clear();
     }
 
