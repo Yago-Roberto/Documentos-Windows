@@ -805,7 +805,8 @@ fn comentar(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
     let traca = |p: &Prova, f: Ferramenta, t: &str| -> Result<(), Erro> {
         p.clicar(&Acao::Usar(f))?;
         let (q, v) = (p.achar(t)?, p.versao());
-        p.arrastar((q.x + 1.0, q.cy()), (q.dir() - 1.0, q.cy()));
+        // Bem na beirada: com a página pequena, um ponto já passa da metade de uma letra fina
+        p.arrastar((q.x, q.cy()), (q.dir(), q.cy()));
         p.mudou(t, v)
     };
     traca(p, Ferramenta::Marcar, "Ao fim do prazo, o contrato segue")?;
