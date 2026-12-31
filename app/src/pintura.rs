@@ -262,7 +262,7 @@ impl App {
                 if self.uso == Some(Uso::Recentes) {
                     self.campo_em = Some((c, 14.0));
                 } else {
-                    let (s, k) = if self.procurado.is_empty() { ("Buscar nos recentes", t.apagado) } else { (self.procurado.as_str(), t.texto) };
+                    let (s, k) = if self.procurado.is_empty() { ("Pesquisar nos recentes", t.apagado) } else { (self.procurado.as_str(), t.texto) };
                     let s = self.tela.cabe(s, NORMAL, 14.0, c.w);
                     self.tela.escrever(&s, c.x + 3.0, a.cy(), NORMAL, 14.0, k, Lado::Esquerda);
                 }
@@ -505,7 +505,7 @@ impl App {
         if pronta || *fase == Fase::Texto {
             let zoom = if pronta { (self.abas[i].zoom * 100.0).round() as i32 } else { self.zoom_do_texto() };
             for (ic, acao, d) in
-                [(Icone::Mais, Acao::Mais, "Mais opções"), (Icone::Buscar, Acao::Buscar, "Buscar (Ctrl+F)"), (Icone::Abrir, Acao::Zoom(1.25), "Aumentar (Ctrl++)")]
+                [(Icone::Mais, Acao::Mais, "Mais opções"), (Icone::Buscar, Acao::Buscar, "Pesquisar (Ctrl+F)"), (Icone::Abrir, Acao::Zoom(1.25), "Aumentar (Ctrl++)")]
             {
                 dir -= 40.0;
                 self.botao(dir, y, 40.0, "", Some(ic), Estilo::Simples, acao, d);
@@ -689,7 +689,7 @@ impl App {
         } else if !b.acertos.is_empty() {
             format!("{} de {}{}", b.atual + 1, b.acertos.len(), if b.andando { "…" } else { "" })
         } else if b.andando {
-            "Buscando…".into()
+            "Pesquisando…".into()
         } else {
             "Nada".into()
         };
@@ -707,7 +707,7 @@ impl App {
         for (ic, acao, d) in [
             (Icone::Cima, Acao::Proximo(-1), "Anterior (Shift+Enter)"),
             (Icone::Baixo, Acao::Proximo(1), "Próximo (Enter)"),
-            (Icone::Fechar, Acao::FecharBusca, "Fechar a busca (Esc)"),
+            (Icone::Fechar, Acao::FecharBusca, "Fechar a pesquisa (Esc)"),
         ] {
             x += self.botao(x, a.y + 4.0, 36.0, "", Some(ic), Estilo::Simples, acao, d) + 2.0;
         }
@@ -734,12 +734,12 @@ impl App {
             let a = &self.abas[i];
             if let Some((_, q)) = a.visiveis(&v, duas).into_iter().find(|q| q.0 == p) {
                 let x = a.na_tela(&q, x);
-                let w = self.largura_botao("Apagar", true, false) + 8.0;
+                let w = self.largura_botao("Excluir", true, false) + 8.0;
                 let y = if x.y - 54.0 > v.y { x.y - 54.0 } else { (x.pe() + 10.0).min(v.pe() - 60.0) };
                 let b = r((x.cx() - w / 2.0).clamp(v.x + 8.0, v.dir() - w - 8.0), y, w, 44.0);
                 self.tela.contornado(b, 22.0, t.cartao, t.linha, 1.0);
                 self.area(b, Acao::Nada, "");
-                self.botao(b.x + 4.0, b.y + 4.0, 36.0, "Apagar", Some(Icone::Lixo), Estilo::Simples, Acao::ApagarAnotacao, "Delete");
+                self.botao(b.x + 4.0, b.y + 4.0, 36.0, "Excluir", Some(Icone::Lixo), Estilo::Simples, Acao::ApagarAnotacao, "Delete");
             }
         }
 

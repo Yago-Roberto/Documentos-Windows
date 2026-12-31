@@ -63,10 +63,10 @@ impl Qual {
             Qual::Converter => "Os originais não mudam. Cada conversão gera um arquivo novo.",
             Qual::Juntar => "Vários PDFs num só, na ordem que você quiser",
             Qual::Dividir => "Por intervalo ou uma página por arquivo",
-            Qual::Organizar => "Mudar a ordem, girar e apagar",
+            Qual::Organizar => "Mudar a ordem, girar e excluir",
             Qual::Comprimir => "Diminuir o tamanho do arquivo",
             Qual::Fotos => "JPEG, PNG, HEIC e outras",
-            Qual::Ler => "Buscar e copiar em páginas digitalizadas",
+            Qual::Ler => "Pesquisar e copiar em páginas digitalizadas",
             Qual::Assinar => "Desenhar ou importar a assinatura",
             Qual::Formulario => "Campos, caixas e listas",
             Qual::Senha => "Proteger um PDF, ou fazer uma cópia sem a senha",
@@ -768,7 +768,7 @@ impl Bancada {
                 r.push(c);
             }
             Qual::Organizar => {
-                r.push(vec![texto("Arraste uma página para mudar a ordem. Clique nela para girar ou apagar.")]);
+                r.push(vec![texto("Arraste uma página para mudar a ordem. Clique nela para girar ou excluir.")]);
                 if let Some(i) = self.tocada {
                     r.push(vec![
                         Bloco::Titulo(format!("Página {} de {}", i + 1, self.ordem.len())),
@@ -776,7 +776,7 @@ impl Bancada {
                             (Icone::Esquerda, "Mover para antes", m(Mudar::Antes)),
                             (Icone::Direita, "Mover para depois", m(Mudar::Depois)),
                             (Icone::Girar, "Girar", m(Mudar::Girar)),
-                            (Icone::Lixo, "Apagar a página", m(Mudar::ApagarPagina)),
+                            (Icone::Lixo, "Excluir a página", m(Mudar::ApagarPagina)),
                         ]),
                     ]);
                 }
