@@ -323,6 +323,8 @@ mod sistema {
         const WM_SYSKEYDOWN: u32 = 0x104;
         const WM_SYSCHAR: u32 = 0x106;
         const ESPACO: usize = 0x20;
+        const F4: usize = 0x73;
+        const WM_SYSCOMMAND: u32 = 0x112;
         const WM_MOUSEMOVE: u32 = 0x200;
         // SAFETY: os argumentos são os que o Windows mandou para esta janela.
         let passar = || unsafe { CallWindowProcW(ANTES.load(Ordering::Relaxed), j, m, w, l) };
@@ -411,6 +413,15 @@ mod sistema {
                 abrir_menu(j, c.esq + b, c.alto + b + ZONAS.lock().map_or(0, |z| z.barra));
                 0
             }
+            // Sem o menu do Windows na janela, ele não fecha mais sozinho
+            WM_SYSKEYDOWN if w == F4 => {
+                botao(j, Botao::Fechar);
+                0
+            }
+            WM_SYSCOMMAND if w & 0xFFF0 == 0xF060 => {
+                botao(j, Botao::Fechar);
+                0
+            }
             // A letra da mesma tecla, que faria o Windows apitar
             WM_SYSCHAR if w == ESPACO => 0,
             WM_GETMINMAXINFO => {
@@ -481,15 +492,16 @@ mod sistema {
 
     /// O pedido vai para a fila: o Windows muda a janela depois que o programa terminar o que está fazendo.
     pub fn botao(janela: *mut c_void, b: Botao) {
+        const WM_CLOSE: u32 = 0x10;
         const WM_SYSCOMMAND: u32 = 0x112;
-        let qual = match b {
-            Botao::Minimizar => 0xF020,
+        let (m, qual) = match b {
+            Botao::Minimizar => (WM_SYSCOMMAND, 0xF020),
             // SAFETY: a janela existe.
-            Botao::Maximizar => if unsafe { IsZoomed(janela) } != 0 { 0xF120 } else { 0xF030 },
-            Botao::Fechar => 0xF060,
+            Botao::Maximizar => (WM_SYSCOMMAND, if unsafe { IsZoomed(janela) } != 0 { 0xF120 } else { 0xF030 }),
+            Botao::Fechar => (WM_CLOSE, 0),
         };
         // SAFETY: a janela existe.
-        unsafe { PostMessageW(janela, WM_SYSCOMMAND, qual, 0) };
+        unsafe { PostMessageW(janela, m, qual, 0) };
     }
 
     /// O que o Windows acha que existe num ponto da janela, para o autoteste.

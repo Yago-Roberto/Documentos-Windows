@@ -12,6 +12,8 @@ Add-Type -Namespace W -Name U -MemberDefinition @"
 [DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, int[] r);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n);
 [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, System.IntPtr e);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfoW(uint a, uint b, string c, uint d);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr SendMessageTimeoutW(System.IntPtr h, uint m, System.IntPtr w, string l, uint f, uint t, ref System.IntPtr r);
@@ -105,13 +107,22 @@ foreach ($tema in "claro", "escuro") {
   Fotografar "5 ferramentas"
   Clicar ($r[0] + 30) ($r[1] + 146)
   Fotografar "6 conversor"
-  # O menu da janela, e o Alt+F4, que tem de fechar o programa
+  # O menu da janela. Depois, minimizar, e fechar pelo Alt+F4 e pelo botão
   [System.Windows.Forms.SendKeys]::SendWait("% ")
   Start-Sleep 1
   Fotografar "7 menu da janela"
   [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
   Start-Sleep 1
-  [System.Windows.Forms.SendKeys]::SendWait("%{F4}")
-  if (-not $p.WaitForExit(5000)) { $erros += "$tema`: o Alt+F4 não fechou o programa"; Stop-Process -Id $p.Id }
+  Clicar ($r[2] - 8 - 115) ($r[1] + 18)
+  if (-not [W.U]::IsIconic($p.MainWindowHandle)) { $erros += "$tema`: o botão não minimizou a janela" }
+  [W.U]::ShowWindow($p.MainWindowHandle, 9) | Out-Null
+  [W.U]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+  Start-Sleep 1
+  if ($tema -eq "claro") { [System.Windows.Forms.SendKeys]::SendWait("%{F4}") } else { Clicar ($r[2] - 8 - 23) ($r[1] + 18) }
+  if (-not $p.WaitForExit(5000)) {
+    Fotografar "8 não fechou"
+    $erros += "$tema`: a janela não fechou"
+    Stop-Process -Id $p.Id
+  }
 }
 if ($erros) { Write-Error ($erros -join "`n") }
