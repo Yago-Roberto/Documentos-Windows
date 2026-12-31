@@ -635,6 +635,11 @@ impl App {
         if curto { 48.0 } else { 220.0 }
     }
 
+    /// A tela da frente rola inteira.
+    pub fn rola(&self) -> bool {
+        matches!(self.lugar, Lugar::Recentes | Lugar::Configuracoes | Lugar::Ferramentas)
+    }
+
     /// O espaço entre a borda de uma tela e o que ela mostra.
     pub fn margem(&self) -> f32 {
         if self.tamanho().0 < 860.0 { 24.0 } else { 36.0 }
@@ -1922,7 +1927,7 @@ impl App {
         if let Lugar::Bancada(_) = self.lugar {
             return self.rolar_bancada(x, dy * 60.0);
         }
-        if matches!(self.lugar, Lugar::Recentes | Lugar::Configuracoes | Lugar::Ferramentas) {
+        if self.rola() {
             let max = (self.altura - self.tamanho().1).max(0.0);
             self.rolagem = (self.rolagem + dy * 60.0).clamp(0.0, max);
             return;

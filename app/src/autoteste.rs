@@ -93,13 +93,32 @@ impl Prova {
         self.arrastar((x, y), (x, y));
     }
 
+    /// Numa tela que rola inteira, vai do começo ao fim até [ver] achar.
+    fn procurar(&self, ver: &dyn Fn() -> Option<(f32, f32)>) {
+        self.descansar();
+        if ver().is_some() || !self.eu.borrow().rola() {
+            return;
+        }
+        let (w, h) = self.eu.borrow().tamanho();
+        let (x, y) = (w - 60.0, h / 2.0);
+        self.mandar(Evento::Roda { x, y, dx: 0.0, dy: -100.0 });
+        for _ in 0..40 {
+            self.descansar();
+            if ver().is_some() {
+                return;
+            }
+            self.mandar(Evento::Roda { x, y, dx: 0.0, dy: 2.0 });
+        }
+    }
+
     /// Clica no botão que faz [acao]; é erro se ele não está na tela ou está coberto.
     fn clicar(&self, acao: &Acao) -> Result<(), Erro> {
-        self.descansar();
         let ver = || {
             let a = self.eu.borrow();
-            a.vivas().iter().rev().find(|x| x.acao == *acao && x.r.h > 12.0).map(|x| (x.r.cx(), x.r.cy()))
+            let h = a.tamanho().1;
+            a.vivas().iter().rev().find(|x| x.acao == *acao && x.r.h > 12.0).map(|x| (x.r.cx(), x.r.cy())).filter(|p| !a.rola() || p.1 < h)
         };
+        self.procurar(&ver);
         let mut onde = ver();
         if onde.is_none() && matches!(self.eu.borrow().lugar, Lugar::Bancada(_)) {
             // Nas opções que não cabem na janela, rola do começo ao fim até achar
@@ -136,7 +155,11 @@ impl Prova {
         self.descansar();
         let (w, h) = self.eu.borrow().tamanho();
         let (x, y) = match acao {
-            Some(q) => self.eu.borrow().vivas().iter().find(|a| a.acao == *q).map(|a| (a.r.cx(), a.r.cy())).ok_or(Erro::Falhou(format!("{q:?} não está na tela")))?,
+            Some(q) => {
+                let ver = || self.eu.borrow().vivas().iter().find(|a| a.acao == *q).map(|a| (a.r.cx(), a.r.cy())).filter(|p| p.1 < h);
+                self.procurar(&ver);
+                ver().ok_or(Erro::Falhou(format!("{q:?} não está na tela")))?
+            }
             None => (w / 2.0, h / 2.0),
         };
         self.mandar(Evento::Moveu { x, y });

@@ -62,6 +62,12 @@ foreach ($tema in "claro", "escuro") {
     $g = [System.Drawing.Graphics]::FromImage($b)
     $g.CopyFromScreen($r[0], $r[1], 0, 0, $b.Size)
     $b.Save("$saida/$nome $tema.png")
+    # No registro do CI também, para conferir de um lugar que não baixa os arquivos do GitHub
+    $m = New-Object System.IO.MemoryStream
+    $b.Save($m, [System.Drawing.Imaging.ImageFormat]::Png)
+    "IMAGEM $nome $tema"
+    [Convert]::ToBase64String($m.ToArray(), "InsertLineBreaks")
+    "FIM"
   }
   Start-Sleep 1
   Fotografar "1 documento"
@@ -74,5 +80,9 @@ foreach ($tema in "claro", "escuro") {
   Fotografar "3 pesquisa"
   Clicar ($r[0] + 30) ($r[3] - 30)
   Fotografar "4 configurações"
+  Clicar ($r[0] + 30) ($r[1] + 106)
+  Fotografar "5 ferramentas"
+  Clicar ($r[0] + 30) ($r[1] + 146)
+  Fotografar "6 conversor"
   Stop-Process -Id $p.Id
 }
