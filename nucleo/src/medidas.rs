@@ -152,6 +152,21 @@ pub fn csv(l: &[Medida]) -> String {
     s
 }
 
+/// Troca o desenho da anotação por [desenho], em volta destes pontos. Tudo nas medidas do arquivo, e não nas da página vista.
+pub(crate) fn desenhar_anotacao(d: &mut PdfDocument, a: &PdfAnnotation, desenho: &str, recursos: &str, pontos: &[Point]) -> Result<(), Erro> {
+    let ponta = |f: fn(f32, f32) -> f32, v: fn(&Point) -> f32| pontos.iter().map(v).reduce(f).unwrap_or(0.0);
+    // O retângulo da anotação e o do desenho são o mesmo, para o desenho não esticar
+    let r = format!("[{} {} {} {}]", ponta(f32::min, |p| p.x), ponta(f32::min, |p| p.y), ponta(f32::max, |p| p.x), ponta(f32::max, |p| p.y));
+    let dic = d.new_object_from_str(&format!("<</Type/XObject/Subtype/Form/BBox{r}/Resources<<{recursos}>>>>"))?;
+    let desenho = d.add_stream(&Buffer::from_copied_bytes(desenho.as_bytes())?, Some(&dic), false)?;
+    let mut ap = d.new_dict()?;
+    ap.dict_put("N", desenho)?;
+    let mut o = a.object();
+    o.dict_put("AP", ap)?;
+    o.dict_put("Rect", d.new_object_from_str(&r)?)?;
+    Ok(())
+}
+
 /// Escreve na anotação o valor, a escala e o desenho dela.
 fn vestir(d: &mut PdfDocument, pg: &PdfPage, a: &mut PdfAnnotation, m: &Medida) -> Result<(), Erro> {
     let valor = m.valor();
@@ -200,20 +215,10 @@ fn vestir(d: &mut PdfDocument, pg: &PdfPage, a: &mut PdfAnnotation, m: &Medida) 
         caminho(&caixa), d1.x - o.x, d1.y - o.y, d2.x - o.x, d2.y - o.y, o.x, o.y
     );
 
-    // O retângulo da anotação e o do desenho são o mesmo, para o desenho não esticar
     let todos: Vec<Point> = m.pontos.iter().flat_map(|p| [(p.0 - tam, p.1 - tam), (p.0 + tam, p.1 + tam)]).chain(caixa).map(|p| ponto(p.0, p.1)).collect();
-    let ponta = |f: fn(f32, f32) -> f32, v: fn(&Point) -> f32| todos.iter().map(v).reduce(f).unwrap_or(0.0);
-    let r = format!("[{} {} {} {}]", ponta(f32::min, |p| p.x), ponta(f32::min, |p| p.y), ponta(f32::max, |p| p.x), ponta(f32::max, |p| p.y));
-    let dic = d.new_object_from_str(&format!(
-        "<</Type/XObject/Subtype/Form/BBox{r}/Resources<</Font<</Letra<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>>>\
-         /ExtGState<</Claro<</ca 0.15>>>>>>>>"
-    ))?;
-    let desenho = d.add_stream(&Buffer::from_copied_bytes(s.as_bytes())?, Some(&dic), false)?;
-    let mut ap = d.new_dict()?;
-    ap.dict_put("N", desenho)?;
+    let recursos = "/Font<</Letra<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>>>/ExtGState<</Claro<</ca 0.15>>>>";
+    desenhar_anotacao(d, a, &s, recursos, &todos)?;
     let mut o = a.object();
-    o.dict_put("AP", ap)?;
-    o.dict_put("Rect", d.new_object_from_str(&r)?)?;
     o.dict_put(CHAVE, d.new_real(m.escala)?)?;
     let intencao = match m.tipo {
         Tipo::Distancia => "LineDimension",
@@ -229,7 +234,7 @@ fn vestir(d: &mut PdfDocument, pg: &PdfPage, a: &mut PdfAnnotation, m: &Medida) 
     Ok(())
 }
 
-fn tipo_da(o: &PdfObject) -> Result<Option<Tipo>, Erro> {
+pub(crate) fn tipo_da(o: &PdfObject) -> Result<Option<Tipo>, Erro> {
     if o.get_dict(CHAVE)?.is_none() {
         return Ok(None);
     }

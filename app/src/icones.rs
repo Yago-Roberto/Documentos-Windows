@@ -102,6 +102,12 @@ icones! {
     (Area, "data_area_20_regular.svg", "data_area_20_regular.svg"),
     (Prender, "resize_20_regular.svg", "resize_16_regular.svg"),
     (Exportar, "arrow_export_ltr_20_regular.svg", "arrow_export_ltr_16_regular.svg"),
+    (Sublinhar, "text_underline_20_regular.svg", "text_underline_16_regular.svg"),
+    (Riscar, "text_strikethrough_20_regular.svg", "text_strikethrough_16_regular.svg"),
+    (Nota, "note_20_regular.svg", "note_16_regular.svg"),
+    (Formas, "shapes_20_regular.svg", "shapes_16_regular.svg"),
+    (Comentarios, "comment_multiple_20_regular.svg", "comment_multiple_16_regular.svg"),
+    (Editar, "edit_20_regular.svg", "edit_16_regular.svg"),
     (Licenca, "document_ribbon_20_regular.svg", "document_ribbon_16_regular.svg"),
 }
 

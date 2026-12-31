@@ -10,6 +10,7 @@ use fltk::image::RgbImage;
 use fltk::text::TextBuffer;
 use nucleo::Imagem;
 use nucleo::arquivo::nome;
+use nucleo::comentarios::{Comentario, Forma};
 use nucleo::medidas::{Medida, Tipo};
 use nucleo::pdf::{Acerto, ItemSumario};
 
@@ -40,6 +41,10 @@ pub enum Fase {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ferramenta {
     Marcar,
+    Sublinhar,
+    Riscar,
+    Nota,
+    Forma(Forma),
     Caneta,
     Texto,
     Tarjar,
@@ -102,7 +107,10 @@ pub struct Aba {
     /// A parte da página que o corte deixa.
     pub corte: Option<(usize, R)>,
     pub medidas: Vec<Medida>,
-    pub rolagem_medidas: f32,
+    pub comentarios: Vec<Comentario>,
+    /// A lista de comentários está aberta.
+    pub lateral: bool,
+    pub rolagem_lateral: f32,
     pub medindo: Medindo,
     /// Quantas vezes o real é maior que o papel. Sem escolher, as medidas são as do papel.
     pub escala: Option<f32>,
@@ -148,7 +156,9 @@ impl Aba {
             ancora: 0,
             corte: None,
             medidas: Vec::new(),
-            rolagem_medidas: 0.0,
+            comentarios: Vec::new(),
+            lateral: false,
+            rolagem_lateral: 0.0,
             medindo: Medindo::default(),
             escala: None,
             linhas: HashMap::new(),

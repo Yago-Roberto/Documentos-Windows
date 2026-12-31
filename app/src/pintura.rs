@@ -226,7 +226,7 @@ impl App {
     }
 
     /// Uma superfície solta em cima da tela: menu, aviso ou dica.
-    fn solta(&mut self, a: R, raio: f32) {
+    pub fn solta(&mut self, a: R, raio: f32) {
         let t = self.tela.tema;
         self.flutuam.push(a);
         self.tela.contornado(a, raio, t.menu, t.borda, 1.0);
@@ -785,16 +785,12 @@ impl App {
         let comandos: &[(Icone, &str, Acao)] = match self.grupo {
             Some(Grupo::Paginas) => return self.pintar_grupo_das_folhas(i, a),
             Some(Grupo::Medir) => return self.pintar_grupo_medir(i, a),
-            Some(Grupo::Comentar) => &[
-                (Icone::Marcar, "Marcar", Acao::Usar(Ferramenta::Marcar)),
-                (Icone::Caneta, "Caneta", Acao::Usar(Ferramenta::Caneta)),
-                (Icone::Texto, "Texto", Acao::Usar(Ferramenta::Texto)),
-            ],
+            Some(Grupo::Comentar) => &[],
             Some(Grupo::Assinar) => &[(Icone::Assinar, "Pôr assinatura", Acao::Assinar)],
             Some(Grupo::Proteger) => &[(Icone::Tarjar, "Tarjar trechos", Acao::Usar(Ferramenta::Tarjar)), (Icone::Senha, "Pôr senha", Acao::Levar(Qual::Senha, self.abas[i].caminho.clone()))],
             None => return,
         };
-        let mut x = a.x + 6.0;
+        let (mut x, mut dir) = if self.grupo == Some(Grupo::Comentar) { self.pintar_comentar(i, a) } else { (a.x + 6.0, a.dir() - 6.0) };
         for (ic, texto, acao) in comandos {
             let sim = matches!(acao, Acao::Usar(f) if self.abas[i].ferramenta == Some(*f));
             x += self.botao(x, a.cy() - 16.0, 32.0, texto, Some(*ic), if sim { Estilo::Escolhido } else { Estilo::Simples }, acao.clone(), "") + 2.0;
@@ -805,10 +801,12 @@ impl App {
         x = self.divisa(x, a.cy()) + 4.0;
         let n = self.abas[i].tarjas.len();
         let (texto, cores, tamanho, botao) = match self.abas[i].ferramenta {
-            Some(Ferramenta::Marcar) => ("Arraste sobre o texto".to_string(), Some(0), None, None),
-            Some(Ferramenta::Caneta) => {
+            Some(f @ (Ferramenta::Marcar | Ferramenta::Sublinhar | Ferramenta::Riscar)) => ("Arraste sobre o texto".to_string(), Some(App::cor_da(Some(f))), None, None),
+            Some(Ferramenta::Nota) if matches!(self.uso, Some(Uso::Nota { .. })) => ("Clique fora para guardar. Esc desiste".into(), Some(4), None, None),
+            Some(Ferramenta::Nota) => ("Clique onde prender a nota".into(), Some(4), None, None),
+            Some(Ferramenta::Caneta | Ferramenta::Forma(_)) => {
                 let e = format!("{:.1}", self.espessura).replace('.', ",");
-                ("Desenhe na página".into(), Some(1), Some(("Espessura", e, Acao::Espessura(-0.5), Acao::Espessura(0.5))), None)
+                (if self.abas[i].ferramenta == Some(Ferramenta::Caneta) { "Desenhe na página" } else { "Arraste. Shift deixa regular" }.into(), Some(1), Some(("Espessura", e, Acao::Espessura(-0.5), Acao::Espessura(0.5))), None)
             }
             Some(Ferramenta::Texto) => {
                 let e = format!("{}", self.letra);
@@ -855,15 +853,14 @@ impl App {
             self.botao(x + 68.0, a.cy() - 16.0, 32.0, "", Some(Icone::Abrir), Estilo::Simples, mais, "Aumentar");
             x += 112.0;
         }
-        let mut dir = a.dir() - 6.0;
         if let Some((s, acao)) = botao {
             dir -= self.largura_botao(s, false);
             self.botao(dir, a.cy() - 16.0, 32.0, s, None, Estilo::Primario, acao, "");
             dir -= 12.0;
         }
-        if dir - x > 40.0 {
-            let s = self.tela.cabe(&texto, NORMAL, 14.0, dir - x);
-            self.tela.escrever(&s, x, a.cy(), NORMAL, 14.0, t.apagado, Lado::Esquerda);
+        // Uma dica cortada no meio não diz nada
+        if self.tela.largura(&texto, NORMAL, 14.0) <= dir - x {
+            self.tela.escrever(&texto, x, a.cy(), NORMAL, 14.0, t.apagado, Lado::Esquerda);
         }
     }
 
@@ -1021,6 +1018,14 @@ impl App {
                     self.campo_em = Some((c, letra * k));
                 }
             }
+            Some(Uso::Nota { pagina, x, y, .. }) => {
+                if let Some((q, _)) = lugar(&visiveis, a, *pagina) {
+                    let o = a.na_tela(&q, r(*x, *y, 0.0, 0.0));
+                    let c = r(o.x.min(v.dir() - 276.0).max(v.x + 8.0), (o.y + 6.0).min(v.pe() - 116.0).max(v.y + 8.0), 260.0, 104.0);
+                    self.tela.moldura(c.dentro(-2.0), 1.5, t.primaria);
+                    self.campo_em = Some((c, 14.0));
+                }
+            }
             Some(Uso::Preencher { pagina, x, y, varias }) => {
                 if let Some((q, c)) = lugar(&visiveis, a, *pagina) {
                     let f = c.and_then(|c| c.campos.iter().find(|f| *x >= f[0] && *x <= f[2] && *y >= f[1] && *y <= f[3]));
@@ -1043,7 +1048,7 @@ impl App {
         draw::pop_clip();
 
         if self.largura_lateral() > 0.0 {
-            self.pintar_medidas(i, r(v.dir(), m.y, m.dir() - v.dir(), m.h));
+            self.pintar_lateral(i, r(v.dir(), m.y, m.dir() - v.dir(), m.h));
         }
         if let Some(b) = self.barra_de_rolagem() {
             // Fina, até o mouse chegar perto
@@ -1150,19 +1155,7 @@ impl App {
         if self.coberto() {
             return;
         }
-        let (v, duas) = (self.vista(), self.pref.duas);
-        let a = &self.abas[i];
-        if let Some((p, _, x)) = a.anotacao
-            && let Some((_, q)) = a.visiveis(&v, duas).into_iter().find(|q| q.0 == p)
-        {
-            let x = a.na_tela(&q, x);
-            let w = self.largura_botao("Excluir", true) + 8.0;
-            let y = if x.y - 50.0 > v.y { x.y - 50.0 } else { (x.pe() + 10.0).min(v.pe() - 50.0) };
-            let b = r((x.cx() - w / 2.0).clamp(v.x + 8.0, v.dir() - w - 8.0), y, w, 40.0);
-            self.solta(b, RAIO_GRANDE);
-            self.area(b, Acao::Nada, "");
-            self.botao(b.x + 4.0, b.y + 4.0, 32.0, "Excluir", Some(Icone::Lixo), Estilo::Simples, Acao::ApagarAnotacao, "Delete");
-        }
+        self.pintar_anotacao(i);
     }
 
     // ---------- Por cima ----------

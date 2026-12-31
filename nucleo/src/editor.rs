@@ -6,7 +6,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 use mupdf::pdf::{Encryption, PdfAnnotationType, PdfDocument, PdfObject, WidgetType};
-use mupdf::{Image, Point, Quad, Rect};
+use mupdf::{Image, Point, Rect};
 
 use crate::gravar::{Marca, novo, substituir};
 use crate::pdf::{caminho, letras, opcoes};
@@ -119,19 +119,7 @@ impl Editor {
 
     /// Marca os trechos de linha dados pelos cantos, na ordem de [`crate::selecao::Letra::cantos`].
     pub fn marcar(&mut self, pagina: usize, faixas: &[[f32; 8]], cor: Cor) -> Result<(), Erro> {
-        if faixas.is_empty() {
-            return Ok(());
-        }
-        let ponto = |f: &[f32; 8], i: usize| Point::new(f[i], f[i + 1]);
-        let quads: Vec<Quad> = faixas.iter().map(|f| Quad::new(ponto(f, 0), ponto(f, 2), ponto(f, 4), ponto(f, 6))).collect();
-        self.operacao("Marcar", None, |d| {
-            let mut p = d.load_pdf_page(pagina as i32)?;
-            let mut a = p.add_highlight_annotation(quads)?;
-            a.set_color(rgb(cor))?;
-            a.update()?;
-            p.update()?;
-            Ok(())
-        })
+        self.tracar(pagina, crate::comentarios::Traco::Marcar, faixas, cor)
     }
 
     pub fn tinta(&mut self, pagina: usize, tracos: &[Vec<(f32, f32)>], cor: Cor, espessura: f32, opacidade: f32) -> Result<(), Erro> {
@@ -455,7 +443,7 @@ impl Editor {
     }
 }
 
-fn rgb(c: Cor) -> mupdf::color::AnnotationColor {
+pub(crate) fn rgb(c: Cor) -> mupdf::color::AnnotationColor {
     mupdf::color::AnnotationColor::Rgb { red: c[0], green: c[1], blue: c[2] }
 }
 

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 
+use nucleo::comentarios::{Comentario, Forma, Traco, Trechos};
 use nucleo::editor::{Campo, Cor, Editor};
 use nucleo::folhas::Numeracao;
 use nucleo::leitor::{Aberto, Destino, abrir, links, lista, recorte};
@@ -32,9 +33,13 @@ pub enum Pedido {
     Conteudo(usize),
     /// [vez] diz a qual busca a resposta pertence.
     Buscar { vez: u64, texto: String },
-    Marcar { pagina: usize, faixas: Vec<[f32; 8]>, cor: Cor },
+    Marcar { traco: Traco, pagina: usize, faixas: Vec<[f32; 8]>, cor: Cor },
     Tinta { pagina: usize, traco: Vec<(f32, f32)>, cor: Cor, espessura: f32 },
     Texto { pagina: usize, x: f32, y: f32, texto: String, cor: Cor, tamanho: f32 },
+    Nota { pagina: usize, x: f32, y: f32, texto: String, cor: Cor },
+    Forma { pagina: usize, forma: Forma, de: (f32, f32), ate: (f32, f32), cor: Cor, espessura: f32 },
+    /// Troca o que está escrito numa anotação.
+    Comentar { pagina: usize, indice: usize, texto: String },
     Imagem { pagina: usize, png: Vec<u8>, area: [f32; 4] },
     Tocar { pagina: usize, x: f32, y: f32 },
     Preencher { pagina: usize, x: f32, y: f32, valor: String },
@@ -115,6 +120,7 @@ pub enum Resposta {
     /// O número, a ordem ou o tamanho das páginas mudou.
     Folhas { tamanhos: Vec<(f32, f32)>, sumario: Vec<ItemSumario>, depois: Depois, situacao: Situacao },
     Medidas(Vec<Medida>),
+    Comentarios(Vec<Comentario>),
     Linhas(usize, Vec<[f32; 4]>),
     Copiou { folhas: Vec<u8>, paginas: Vec<usize>, cortar: bool },
     Extraiu(Result<PathBuf, Erro>),
@@ -188,6 +194,8 @@ struct Oficina<'a> {
     paginas: usize,
     /// As que a janela já conhece.
     medidas: Vec<Medida>,
+    comentarios: Vec<Comentario>,
+    lidos: Trechos,
 }
 
 fn retangulo(a: [f32; 4]) -> Rect {
@@ -203,8 +211,8 @@ impl<'a> Oficina<'a> {
         let t = tamanhos(&doc)?;
         let paginas = t.len();
         avisar(Resposta::Abriu { tamanhos: t, sumario: sumario(&doc), pdf: matches!(doc, Aberto::Pdf(_)) });
-        let mut o = Oficina { doc, fila, avisar, versao: 0, listas: Vec::new(), busca: None, paginas, medidas: Vec::new() };
-        o.contar_medidas();
+        let mut o = Oficina { doc, fila, avisar, versao: 0, listas: Vec::new(), busca: None, paginas, medidas: Vec::new(), comentarios: Vec::new(), lidos: Trechos::new() };
+        o.contar_anotacoes();
         Ok(o)
     }
 
@@ -349,16 +357,23 @@ impl<'a> Oficina<'a> {
         {
             // Uma busca em andamento contaria as páginas de antes
             (self.paginas, self.busca) = (t.len(), None);
+            self.lidos.clear();
             (self.avisar)(Resposta::Folhas { tamanhos: t, sumario: sumario(e), depois, situacao });
         } else {
             (self.avisar)(Resposta::Mudou(situacao));
         }
-        self.contar_medidas();
+        self.contar_anotacoes();
     }
 
-    fn contar_medidas(&mut self) {
-        if let Aberto::Pdf(e) = &self.doc
-            && let Ok(l) = e.medidas()
+    fn contar_anotacoes(&mut self) {
+        let Aberto::Pdf(e) = &self.doc else { return };
+        if let Ok(l) = e.comentarios(&mut self.lidos)
+            && l != self.comentarios
+        {
+            self.comentarios = l.clone();
+            (self.avisar)(Resposta::Comentarios(l));
+        }
+        if let Ok(l) = e.medidas()
             && l != self.medidas
         {
             self.medidas = l.clone();
@@ -398,7 +413,10 @@ impl<'a> Oficina<'a> {
                 }
             }
             Pedido::Buscar { vez, texto } => self.busca = (!texto.trim().is_empty() && self.paginas > 0).then_some((vez, texto, 0)),
-            Pedido::Marcar { pagina, faixas, cor } => self.mudar(|e| e.marcar(pagina, &faixas, cor)),
+            Pedido::Marcar { traco, pagina, faixas, cor } => self.mudar(|e| e.tracar(pagina, traco, &faixas, cor)),
+            Pedido::Nota { pagina, x, y, texto, cor } => self.mudar(|e| e.nota(pagina, x, y, &texto, cor)),
+            Pedido::Forma { pagina, forma, de, ate, cor, espessura } => self.mudar(|e| e.forma(pagina, forma, de, ate, cor, espessura)),
+            Pedido::Comentar { pagina, indice, texto } => self.mudar(|e| e.comentar(pagina, indice, &texto)),
             Pedido::Tinta { pagina, traco, cor, espessura } => self.mudar(|e| e.tinta(pagina, &[traco], cor, espessura, 1.0)),
             Pedido::Texto { pagina, x, y, texto, cor, tamanho } => self.mudar(|e| e.texto(pagina, x, y, &texto, cor, tamanho)),
             Pedido::Imagem { pagina, png, area } => self.mudar(|e| e.imagem(pagina, &png, retangulo(area))),

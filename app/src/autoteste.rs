@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use fltk::{app, draw, enums::Key, prelude::*};
+use nucleo::comentarios::{Especie, Forma};
 use nucleo::editor::{Campo, Editor};
 use nucleo::ferramentas::por_senha;
 use nucleo::medidas::Tipo;
@@ -17,6 +18,7 @@ use nucleo::{Erro, ocr::Ocr};
 
 use crate::aba::{Aba, Fase, Ferramenta};
 use crate::bancada::{Estado, Ficha, Mudar, Qual};
+use crate::comentar::Comentar;
 use crate::folhas::Folha;
 use crate::medir::Medir;
 use crate::janela::{Acao, App, Evento, Grupo, Lugar, Uso, executar, volta};
@@ -611,6 +613,7 @@ fn provar(base: &Path, docs: &Path) -> Result<(), Erro> {
     p.esperar("o erro do arquivo quebrado", |a| a.aba().is_some_and(|a| matches!(a.fase, Fase::Erro(_))))?;
 
     folhas(&mut p, docs)?;
+    comentar(&mut p, docs)?;
     medir(&mut p, docs)?;
     larguras(&mut p)?;
     ferramentas(&mut p, docs)?;
@@ -787,6 +790,106 @@ fn planta(p: &Path) -> Result<(), Erro> {
 }
 
 /// O grupo Medir: a escala, prender nas linhas, a lista, a tabela e desfazer.
+fn comentar(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
+    let f = docs.join("Contrato de locação.pdf");
+    let corpo = "<h1>Contrato de locação</h1><p>A locação vale por trinta meses, contados da entrega das chaves.</p>\
+        <p>Ao fim do prazo, o contrato segue por tempo indeterminado.</p><p>O atraso gera multa de dez por cento.</p>";
+    html_para_pdf(&format!("<html><body>{corpo}</body></html>"), &f, false)?;
+    p.abrir(&f);
+    p.esperar("abrir o contrato", |a| a.aba().is_some_and(|a| a.fase == Fase::Pronta && a.conteudos.contains_key(&0)))?;
+    if p.eu.borrow().grupo != Some(Grupo::Comentar) {
+        p.clicar(&Acao::Grupo(Grupo::Comentar))?;
+    }
+    executar(&p.eu, Acao::Ajustar { inteira: true });
+    p.foto("comentar")?;
+    let traca = |p: &Prova, f: Ferramenta, t: &str| -> Result<(), Erro> {
+        p.clicar(&Acao::Usar(f))?;
+        let (q, v) = (p.achar(t)?, p.versao());
+        p.arrastar((q.x + 1.0, q.cy()), (q.dir() - 1.0, q.cy()));
+        p.mudou(t, v)
+    };
+    traca(p, Ferramenta::Marcar, "Ao fim do prazo, o contrato segue")?;
+    traca(p, Ferramenta::Sublinhar, "trinta meses")?;
+    traca(p, Ferramenta::Riscar, "dez por cento")?;
+    p.clicar(&Acao::Usar(Ferramenta::Nota))?;
+    let q = p.pagina()?;
+    p.clicar_em(q.x + q.w * 0.85, q.y + q.h * 0.12);
+    p.escrever("Confirmar o prazo com o locador antes de assinar")?;
+    p.foto("escrevendo a nota")?;
+    let v = p.versao();
+    p.mandar(Evento::Terminou(true));
+    p.mudou("prender a nota", v)?;
+    // Uma nota sem texto não fica no documento
+    p.clicar_em(q.x + q.w * 0.5, q.y + q.h * 0.8);
+    p.mandar(Evento::Terminou(true));
+    for (k, (forma, _)) in Forma::TODAS.into_iter().enumerate() {
+        p.clicar(&Acao::Comentar(Comentar::EscolherForma))?;
+        if k == 0 {
+            p.foto("escolher a forma")?;
+        }
+        p.clicar(&Acao::Usar(Ferramenta::Forma(forma)))?;
+        let (x, y, v) = (q.x + q.w * (0.12 + 0.2 * k as f32), q.y + q.h * 0.45, p.versao());
+        // Um clique sem arrastar não desenha
+        p.clicar_em(x, y);
+        p.arrastar((x, y), (x + q.w * 0.15, y + q.h * 0.08));
+        p.mudou("desenhar a forma", v)?;
+    }
+    p.foto("formas")?;
+    p.descansar();
+    let l = p.da_aba(|a| a.comentarios.clone())?;
+    let formas = l.iter().filter(|c| matches!(c.especie, Especie::Forma(_))).count();
+    let tem = |e: Especie, t: &str| l.iter().any(|c| c.especie == e && (c.texto == t || c.trecho == t));
+    if l.len() != 8
+        || formas != 4
+        || !tem(Especie::Sublinhado, "trinta meses")
+        || !tem(Especie::Riscado, "dez por cento")
+        || !tem(Especie::Marcado, "Ao fim do prazo, o contrato segue")
+        || !tem(Especie::Nota, "Confirmar o prazo com o locador antes de assinar")
+    {
+        return falha(format!("a lista de comentários saiu assim: {l:?}"));
+    }
+    // A lista leva ao comentário, que pode ser trocado
+    let n = l.iter().position(|c| c.especie == Especie::Nota).unwrap_or(0);
+    let larga = p.eu.borrow().tamanho().0 >= 900.0;
+    if larga {
+        p.clicar(&Acao::Comentar(Comentar::Lista))?;
+        p.clicar(&Acao::Comentar(Comentar::Escolher(n)))?;
+        if p.eu.borrow().largura_lateral() == 0.0 {
+            return falha("a lista de comentários não abriu");
+        }
+    } else {
+        executar(&p.eu, Acao::Comentar(Comentar::Escolher(n)));
+    }
+    p.foto("comentário escolhido")?;
+    p.clicar(&Acao::Comentar(Comentar::Escrever))?;
+    p.escrever("Prazo confirmado")?;
+    let v = p.versao();
+    p.mandar(Evento::Terminou(true));
+    p.mudou("trocar a nota", v)?;
+    // Uma marcação também leva comentário, e tocar nela mostra
+    let q = p.achar("trinta meses")?;
+    p.clicar_em(q.cx(), q.cy());
+    p.clicar(&Acao::Comentar(Comentar::Escrever))?;
+    p.escrever("São 30 ou 36?")?;
+    let v = p.versao();
+    p.mandar(Evento::Terminou(true));
+    p.mudou("comentar o sublinhado", v)?;
+    p.clicar_em(q.cx(), q.cy());
+    p.foto("marcação com comentário")?;
+    let v = p.versao();
+    p.mandar(Evento::Tecla { tecla: Key::Delete, ctrl: false, shift: false });
+    p.mudou("excluir o sublinhado", v)?;
+    executar(&p.eu, Acao::Salvar);
+    p.esperar("salvar os comentários", |a| a.aba().is_some_and(|a| !a.situacao.alterado))?;
+    // Aberto de novo, o documento já mostra a lista
+    let id = p.da_aba(|a| a.id)?;
+    executar(&p.eu, Acao::FecharAba(id));
+    p.abrir(&f);
+    p.esperar("os comentários do arquivo", |a| a.aba().is_some_and(|a| a.comentarios.len() == 7 && a.lateral && a.comentarios.iter().any(|c| c.texto == "Prazo confirmado")))?;
+    p.foto("documento comentado")?;
+    Ok(())
+}
+
 fn medir(p: &mut Prova, docs: &Path) -> Result<(), Erro> {
     let f = docs.join("Prancha.pdf");
     planta(&f)?;
@@ -911,7 +1014,10 @@ fn larguras(p: &mut Prova) -> Result<(), Erro> {
     for w in [720f32, 860.0, 1000.0, 1200.0] {
         p.redimensionar(w.min(antes.0), antes.1.min(700.0));
         for (g, uso) in [
+            (Grupo::Comentar, None),
             (Grupo::Comentar, Some(Ferramenta::Caneta)),
+            (Grupo::Comentar, Some(Ferramenta::Sublinhar)),
+            (Grupo::Comentar, Some(Ferramenta::Forma(Forma::Retangulo))),
             (Grupo::Proteger, Some(Ferramenta::Tarjar)),
             (Grupo::Assinar, None),
             (Grupo::Medir, Some(Ferramenta::Medir(Tipo::Area))),

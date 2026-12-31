@@ -9,7 +9,8 @@ use nucleo::arquivo::{nome, sem_extensao};
 use nucleo::medidas::{self, Medida, Tipo, comprimento, escala_escrita, prender};
 
 use crate::aba::{Aba, Ferramenta, PONTO};
-use crate::janela::{Acao, App, Dialogo, Grupo, Uso};
+use crate::comentar::Item;
+use crate::janela::{Acao, App, Dialogo, Uso};
 use crate::motor::Pedido;
 use crate::pintura::Estilo;
 use crate::tela::{FORTE, Lado, NORMAL, R, RAIO, r};
@@ -33,9 +34,6 @@ pub enum Medir {
 /// A cor das medidas, a mesma no papel e enquanto se marca.
 const AZUL: u32 = 0x0F5FB8;
 const ESCALAS: [f32; 10] = [20.0, 25.0, 50.0, 75.0, 100.0, 125.0, 200.0, 250.0, 500.0, 1000.0];
-/// Largura da lista de medidas, e a janela em que ela ainda cabe.
-const LATERAL: f32 = 260.0;
-const CABE: f32 = 900.0;
 /// De quão perto a linha puxa o mouse, em pontos de tela.
 const ALCANCE: f32 = 10.0;
 
@@ -139,10 +137,6 @@ impl Aba {
                 self.pedir(Pedido::Linhas(p));
             }
         }
-    }
-
-    fn e_a_escolhida(&self, m: &Medida) -> bool {
-        self.anotacao.as_ref().is_some_and(|a| (a.0, a.1) == (m.pagina, m.indice))
     }
 }
 
@@ -306,10 +300,7 @@ impl App {
                 let ponta = |f: fn(f32, f32) -> f32, v: fn(&(f32, f32)) -> f32| m.pontos.iter().map(v).reduce(f).unwrap_or(0.0);
                 let (x, y) = (ponta(f32::min, |p| p.0), ponta(f32::min, |p| p.1));
                 let q = r(x, y, ponta(f32::max, |p| p.0) - x, ponta(f32::max, |p| p.1) - y);
-                a.largar_medida();
-                (a.ferramenta, a.anotacao) = (None, Some((m.pagina, m.indice, q)));
-                let (cx, cy) = m.lugar_do_valor();
-                a.mostrar(m.pagina, cx, cy, &v, duas);
+                a.mostrar_anotacao(m.pagina, m.indice, q, &v, duas);
             }
             // Abre antes um diálogo do Windows
             Medir::Exportar => {}
@@ -330,11 +321,6 @@ impl App {
     }
 
     // ---------- Desenho ----------
-
-    /// Quanto da direita a lista de medidas ocupa.
-    pub fn largura_lateral(&self) -> f32 {
-        if self.grupo == Some(Grupo::Medir) && self.tem_opcoes() && self.tamanho().0 >= CABE { LATERAL } else { 0.0 }
-    }
 
     pub fn pintar_grupo_medir(&mut self, i: usize, a: R) {
         let cy = a.cy();
@@ -417,43 +403,17 @@ impl App {
         }
     }
 
-    pub fn altura_das_medidas(&self, i: usize) -> f32 {
-        52.0 + self.abas[i].medidas.len() as f32 * 56.0
-    }
-
-    /// A lista das medidas, à direita.
-    pub fn pintar_medidas(&mut self, i: usize, m: R) {
-        let t = self.tela.tema;
-        self.tela.cheio(r(m.x, m.y, 1.0, m.h), t.linha);
-        let l = self.abas[i].medidas.clone();
-        if l.is_empty() {
-            self.tela.escrever("Medidas", m.x + 16.0, m.y + 28.0, FORTE, 14.0, t.texto, Lado::Esquerda);
-            let s = "Escolha Distância, Perímetro ou Área e clique nos pontos do desenho.";
-            self.tela.paragrafo(s, m.x + 16.0, m.y + 48.0, m.w - 32.0, NORMAL, 14.0, t.apagado, true);
-            return;
-        }
-        self.tela.recortar(m);
-        let topo = m.y - self.abas[i].rolagem_medidas;
-        self.tela.escrever("Medidas", m.x + 16.0, topo + 28.0, FORTE, 14.0, t.texto, Lado::Esquerda);
-        for (n, (x, nome)) in l.iter().zip(medidas::nomes(&l)).enumerate() {
-            let a = r(m.x + 8.0, topo + 48.0 + n as f32 * 56.0, m.w - 16.0, 52.0);
-            if !a.cruza(&m) {
-                continue;
-            }
-            if self.abas[i].e_a_escolhida(x) || self.passa(&a) {
-                self.tela.redondo(a, RAIO, t.alto);
-            }
-            self.tela.icone(icone(x.tipo), a.x + 20.0, a.cy(), 20.0, t.primaria);
-            let v = x.valor();
-            self.tela.escrever(&v, a.dir() - 10.0, a.cy(), FORTE, 14.0, t.texto, Lado::Direita);
-            let cabe = a.w - 50.0 - self.tela.largura(&v, FORTE, 14.0) - 14.0;
-            let sub = if x.tipo == Tipo::Area { format!("Perímetro {}", comprimento(x.comprimento())) } else { format!("Página {}", x.pagina + 1) };
-            for (s, cy, tam, c) in [(nome, a.cy() - 9.0, 14.0, t.texto), (sub, a.cy() + 10.0, 12.0, t.apagado)] {
-                self.tela.escrever(&self.tela.cabe(&s, NORMAL, tam, cabe), a.x + 40.0, cy, NORMAL, tam, c, Lado::Esquerda);
-            }
-            self.area(crate::pintura::cortado(a, &m), Acao::Medir(Medir::Escolher(n)), "");
-        }
-        fltk::draw::pop_clip();
+    pub fn itens_das_medidas(&self, i: usize) -> Vec<Item> {
+        let a = &self.abas[i];
+        let item = |(n, (x, nome)): (usize, (&Medida, String))| Item {
+            icone: icone(x.tipo),
+            nome,
+            sub: if x.tipo == Tipo::Area { format!("Perímetro {}", comprimento(x.comprimento())) } else { format!("Página {}", x.pagina + 1) },
+            valor: x.valor(),
+            escolhido: a.anotacao.as_ref().is_some_and(|q| (q.0, q.1) == (x.pagina, x.indice)),
+            acao: Acao::Medir(Medir::Escolher(n)),
+        };
+        a.medidas.iter().zip(medidas::nomes(&a.medidas)).enumerate().map(item).collect()
     }
 }
 

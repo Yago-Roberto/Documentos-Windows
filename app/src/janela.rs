@@ -23,6 +23,7 @@ use fltk::{app, dialog, printer};
 use nucleo::arquivo::{livre, nome, sem_extensao};
 use nucleo::assinatura::{de_tracos, preparar, transparente};
 use nucleo::conv::texto::decodificar;
+use nucleo::comentarios::{Forma, Traco};
 use nucleo::editor::Campo;
 use nucleo::folhas::{Canto, Formato, Numeracao};
 use nucleo::leitor::{Destino, Tipo, tipo};
@@ -31,6 +32,7 @@ use nucleo::{Erro, Imagem, imagem};
 use guardado::aparencia::{Destaque, Tons, para_zoom, tema};
 use guardado::{self, Escolha, Pastas, Preferencias, Recente};
 
+use crate::comentar::{Comentar, contorno, regular};
 use crate::folhas::{Copiadas, Folha};
 use crate::aba::{Aba, Fase, Ferramenta, PONTO, Posta};
 use crate::bancada::{self, Bancada, Estado, Ficha, Mudar, Novidade, Qual, Tarefa};
@@ -44,6 +46,9 @@ const MAIOR_TEXTO: u64 = 30 << 20;
 
 pub const CORES: [(&str, u32); 6] =
     [("Amarelo", 0xFFD54A), ("Verde", 0x6FD38F), ("Azul", 0x2F6FE0), ("Vermelho", 0xD1386A), ("Roxo", 0x8E5BD8), ("Preto", 0x1B1D22)];
+
+/// O papel de uma nota.
+const NOTA: u32 = 0xFFF6D1;
 
 /// Os tipos que o programa lê, para o "Abrir com" do Windows.
 pub const TIPOS: [&str; 31] = [
@@ -94,7 +99,8 @@ impl Grupo {
 
     fn da(f: Ferramenta) -> Grupo {
         match f {
-            Ferramenta::Marcar | Ferramenta::Caneta | Ferramenta::Texto => Grupo::Comentar,
+            Ferramenta::Marcar | Ferramenta::Sublinhar | Ferramenta::Riscar | Ferramenta::Nota => Grupo::Comentar,
+            Ferramenta::Caneta | Ferramenta::Texto | Ferramenta::Forma(_) => Grupo::Comentar,
             Ferramenta::Numerar | Ferramenta::Cortar => Grupo::Paginas,
             Ferramenta::Medir(_) => Grupo::Medir,
             Ferramenta::Tarjar => Grupo::Proteger,
@@ -118,6 +124,7 @@ pub enum Acao {
     Grupo(Grupo),
     Folha(Folha),
     Medir(Medir),
+    Comentar(Comentar),
     Usar(Ferramenta),
     PorCor(usize),
     Espessura(f32),
@@ -199,6 +206,8 @@ pub enum Uso {
     Senha(u64),
     /// Caixa de texto nova na página.
     Escrever { pagina: usize, x: f32, y: f32 },
+    /// Uma nota nova, ou o texto da anotação [indice].
+    Nota { pagina: usize, x: f32, y: f32, indice: Option<usize> },
     /// Campo de formulário.
     Preencher { pagina: usize, x: f32, y: f32, varias: bool },
     /// Campo das opções de uma ferramenta.
@@ -254,6 +263,7 @@ pub struct Assina {
 enum Arraste {
     Selecao { pagina: usize, base: std::ops::Range<usize>, grao: i32 },
     Caneta { pagina: usize, pontos: Vec<(f32, f32)> },
+    Forma { pagina: usize, forma: Forma, de: (f32, f32), ate: (f32, f32) },
     Tarja { pagina: usize, de: (f32, f32), ate: (f32, f32) },
     Mao { x: f32, y: f32, rolagem: (f32, f32) },
     Barra { folga: f32 },
@@ -311,7 +321,8 @@ pub struct App {
     pub numera: Numeracao,
     /// As medidas se prendem nas linhas do desenho.
     pub prende: bool,
-    pub cores: [usize; 3],
+    /// De marcar, da caneta e das formas, do texto, de sublinhar e riscar, e das notas.
+    pub cores: [usize; 5],
     pub espessura: f32,
     pub letra: f32,
     arraste: Option<Arraste>,
@@ -453,7 +464,7 @@ impl App {
             prende: true,
             copiadas: None,
             numera: Numeracao { canto: Canto { em_cima: false, lado: 2 }, formato: Formato::De, comeco: 1 },
-            cores: [0, 2, 5],
+            cores: [0, 2, 5, 3, 0],
             espessura: 2.5,
             letra: 14.0,
             arraste: None,
@@ -953,13 +964,20 @@ impl App {
         self.campo.set_type(match uso {
             Uso::Senha(_) => InputType::Secret,
             Uso::Ficha(f) if f.secreta() => InputType::Secret,
-            Uso::Escrever { .. } | Uso::Preencher { varias: true, .. } => InputType::Multiline,
+            Uso::Escrever { .. } | Uso::Nota { .. } | Uso::Preencher { varias: true, .. } => InputType::Multiline,
             _ => InputType::Normal,
         });
+        self.campo.set_wrap(matches!(uso, Uso::Nota { .. }));
         // Na página, o campo imita o papel
-        let papel = matches!(uso, Uso::Escrever { .. } | Uso::Preencher { .. });
+        let papel = matches!(uso, Uso::Escrever { .. } | Uso::Nota { .. } | Uso::Preencher { .. });
         let t = self.tela.tema;
-        let (fundo, letra) = if papel { (0xFFFFFF, if matches!(uso, Uso::Escrever { .. }) { CORES[self.cores[2]].1 } else { 0 }) } else { (t.controle, t.texto) };
+        let (fundo, letra) = if let Uso::Nota { .. } = uso {
+            (NOTA, 0x1B1D22)
+        } else if papel {
+            (0xFFFFFF, if matches!(uso, Uso::Escrever { .. }) { CORES[self.cores[2]].1 } else { 0 })
+        } else {
+            (t.controle, t.texto)
+        };
         self.campo.set_color(cor(fundo));
         self.campo.set_text_color(cor(letra));
         self.campo.set_cursor_color(cor(letra));
@@ -982,12 +1000,18 @@ impl App {
         if !valer {
             return;
         }
-        let (c, tamanho) = (fracoes(CORES[self.cores[2]].1), self.letra);
+        let (c, da_nota, tamanho) = (fracoes(CORES[self.cores[2]].1), fracoes(CORES[self.cores[4]].1), self.letra);
         if let Some(a) = self.aba() {
             match u {
                 Uso::Escrever { pagina, x, y } if !valor.trim().is_empty() => {
                     a.pedir(Pedido::Texto { pagina, x, y, texto: valor, cor: c, tamanho });
                 }
+                Uso::Nota { pagina, indice: Some(indice), .. } => {
+                    if a.comentarios.iter().any(|c| (c.pagina, c.indice) == (pagina, indice) && c.texto != valor.trim()) {
+                        a.pedir(Pedido::Comentar { pagina, indice, texto: valor });
+                    }
+                }
+                Uso::Nota { pagina, x, y, indice: None } if !valor.trim().is_empty() => a.pedir(Pedido::Nota { pagina, x, y, texto: valor, cor: da_nota }),
                 Uso::Preencher { pagina, x, y, .. } => a.pedir(Pedido::Preencher { pagina, x, y, valor }),
                 _ => {}
             }
@@ -1543,6 +1567,11 @@ impl App {
                     self.avisar("As páginas mudaram. Marque de novo os trechos a tarjar.");
                 }
             }
+            Resposta::Comentarios(l) => {
+                // Um documento que já chega comentado abre com a lista; depois disso, só a pessoa mexe nela
+                a.lateral |= a.situacao.versao == 0;
+                a.comentarios = l;
+            }
             Resposta::Medidas(l) => {
                 // As mesmas medidas em outra escala: alguém desfez ou refez a troca
                 let trocou = l.len() == a.medidas.len() && l.iter().zip(&a.medidas).any(|(n, v)| n.escala != v.escala);
@@ -1746,7 +1775,7 @@ impl App {
         }
         // Clicar fora termina de escrever
         if self.uso.is_some() && self.uso != Some(Uso::Busca) {
-            let escrevendo = matches!(self.uso, Some(Uso::Escrever { .. } | Uso::Preencher { .. }));
+            let escrevendo = matches!(self.uso, Some(Uso::Escrever { .. } | Uso::Nota { .. } | Uso::Preencher { .. }));
             if !matches!(self.uso, Some(Uso::Senha(_))) {
                 self.largar_campo(true);
             }
@@ -1799,6 +1828,8 @@ impl App {
         match a.ferramenta {
             Some(Ferramenta::Caneta) => self.arraste = Some(Arraste::Caneta { pagina: i, pontos: vec![(px, py)] }),
             Some(Ferramenta::Texto) => self.digitar(Uso::Escrever { pagina: i, x: px, y: (py - letra * 0.7).max(0.0) }, ""),
+            Some(Ferramenta::Nota) => self.digitar(Uso::Nota { pagina: i, x: px, y: py, indice: None }, ""),
+            Some(Ferramenta::Forma(forma)) => self.arraste = Some(Arraste::Forma { pagina: i, forma, de: (px, py), ate: (px, py) }),
             Some(Ferramenta::Numerar) => {}
             Some(Ferramenta::Medir(_)) => {
                 self.arraste = Some(Arraste::Medir { x, y });
@@ -1911,6 +1942,11 @@ impl App {
                 let p = a.no_papel(&q, x.clamp(q.x, q.dir()), y.clamp(q.y, q.pe()));
                 pontos.push(p);
             }
+            Some(Arraste::Forma { pagina, forma, de, ate }) => {
+                let q = lugar(a, *pagina);
+                let p = a.no_papel(&q, x.clamp(q.x, q.dir()), y.clamp(q.y, q.pe()));
+                *ate = if app::is_event_shift() { regular(*forma, *de, p) } else { p };
+            }
             Some(Arraste::Tarja { pagina, ate, .. }) => {
                 let q = lugar(a, *pagina);
                 *ate = a.no_papel(&q, x.clamp(q.x, q.dir()), y.clamp(q.y, q.pe()));
@@ -1981,7 +2017,8 @@ impl App {
             return self.soltar_folha(de, andou);
         }
         let (v, duas) = (self.vista(), self.pref.duas);
-        let (marca, caneta, espessura) = (fracoes(CORES[self.cores[0]].1), fracoes(CORES[self.cores[1]].1), self.espessura);
+        let (caneta, espessura) = (fracoes(CORES[self.cores[1]].1), self.espessura);
+        let cores = self.cores;
         if let Arraste::Medir { x: x0, y: y0 } = arraste {
             let comecou = self.folhas().is_some_and(|a| a.ferramenta == Some(Ferramenta::Medir(nucleo::medidas::Tipo::Distancia)) && a.medindo.pontos.is_some());
             if comecou && (x - x0).hypot(y - y0) > 12.0 {
@@ -1991,11 +2028,17 @@ impl App {
         }
         let Some(a) = self.folhas() else { return };
         match arraste {
-            Arraste::Selecao { .. } if a.ferramenta == Some(Ferramenta::Marcar) => {
+            Arraste::Selecao { .. } if a.ferramenta.is_some() => {
+                let traco = match a.ferramenta {
+                    Some(Ferramenta::Sublinhar) => Traco::Sublinhar,
+                    Some(Ferramenta::Riscar) => Traco::Riscar,
+                    _ => Traco::Marcar,
+                };
+                let cor = fracoes(CORES[cores[App::cor_da(a.ferramenta)]].1);
                 if let Some((p, s)) = a.selecao.take()
                     && let Some(c) = a.conteudos.get(&p)
                 {
-                    a.pedir(Pedido::Marcar { pagina: p, faixas: c.texto.faixas(s), cor: marca });
+                    a.pedir(Pedido::Marcar { traco, pagina: p, faixas: c.texto.faixas(s), cor });
                 }
             }
             Arraste::Caneta { pagina, mut pontos } => {
@@ -2004,6 +2047,12 @@ impl App {
                     pontos.push((pontos[0].0 + 0.1, pontos[0].1));
                 }
                 a.pedir(Pedido::Tinta { pagina, traco: pontos, cor: caneta, espessura });
+            }
+            Arraste::Forma { pagina, forma, de, ate } => {
+                // Um clique sem arrastar não desenha nada
+                if (de.0 - ate.0).hypot(de.1 - ate.1) > 3.0 {
+                    a.pedir(Pedido::Forma { pagina, forma, de, ate, cor: caneta, espessura });
+                }
             }
             Arraste::Tarja { pagina, de, ate } => {
                 let t = r(de.0.min(ate.0), de.1.min(ate.1), (de.0 - ate.0).abs(), (de.1 - ate.1).abs());
@@ -2044,7 +2093,7 @@ impl App {
                 Some(a) => match (a.pagina_em(x, y, &v, duas), a.ferramenta) {
                     _ if a.posta.is_some() => Cursor::Move,
                     (None, _) => Cursor::Default,
-                    (Some(_), Some(Ferramenta::Caneta | Ferramenta::Tarjar | Ferramenta::Cortar | Ferramenta::Medir(_))) => Cursor::Cross,
+                    (Some(_), Some(Ferramenta::Caneta | Ferramenta::Tarjar | Ferramenta::Cortar | Ferramenta::Medir(_) | Ferramenta::Forma(_) | Ferramenta::Nota)) => Cursor::Cross,
                     (Some(_), Some(Ferramenta::Texto)) => Cursor::Insert,
                     (Some(_), Some(Ferramenta::Numerar)) => Cursor::Default,
                     (Some((i, q)), _) => {
@@ -2097,14 +2146,14 @@ impl App {
             return;
         }
         if m.tem(x, y) && x >= v.dir() {
-            let max = self.indice().map_or(0.0, |i| (self.altura_das_medidas(i) - m.h).max(0.0));
+            let max = self.indice().map_or(0.0, |i| (self.altura_lateral(i) - m.h).max(0.0));
             if let Some(a) = self.aba() {
-                a.rolagem_medidas = (a.rolagem_medidas + dy * 60.0).clamp(0.0, max);
+                a.rolagem_lateral = (a.rolagem_lateral + dy * 60.0).clamp(0.0, max);
             }
             return;
         }
         // O campo aberto na página não acompanha a rolagem
-        if self.uso.as_ref().is_some_and(|u| matches!(u, Uso::Escrever { .. } | Uso::Preencher { .. })) {
+        if self.uso.as_ref().is_some_and(|u| matches!(u, Uso::Escrever { .. } | Uso::Nota { .. } | Uso::Preencher { .. })) {
             self.largar_campo(true);
         }
         let Some(a) = self.folhas() else { return };
@@ -2131,6 +2180,7 @@ impl App {
     pub fn em_andamento(&self) -> Option<Andamento> {
         match &self.arraste {
             Some(Arraste::Caneta { pagina, pontos }) => Some((*pagina, pontos.clone(), false)),
+            Some(Arraste::Forma { pagina, forma, de, ate }) => Some((*pagina, contorno(*forma, *de, *ate, self.espessura), false)),
             Some(Arraste::Tarja { pagina, de, ate }) => Some((*pagina, vec![*de, *ate], true)),
             _ => None,
         }
@@ -2437,12 +2487,14 @@ impl App {
                     a.ferramenta = a.ferramenta.filter(|f| fica == Some(Grupo::da(*f)));
                     a.posta = a.posta.take().filter(|_| fica == Some(Grupo::Assinar));
                     a.corte = None;
+                    a.rolagem_lateral = 0.0;
                     a.largar_medida();
                 }
                 self.acertar_rolagem();
             }
             Acao::Folha(f) => self.agir_nas_folhas(f),
             Acao::Medir(m) => self.agir_no_medir(m),
+            Acao::Comentar(c) => self.agir_no_comentar(c),
             Acao::Usar(f) => {
                 self.grupo = Some(Grupo::da(f));
                 if self.aba().is_some_and(|a| a.busca.aberta) {
@@ -2460,12 +2512,7 @@ impl App {
                 }
             }
             Acao::PorCor(c) => {
-                let f = self.aba().and_then(|a| a.ferramenta);
-                let k = match f {
-                    Some(Ferramenta::Caneta) => 1,
-                    Some(Ferramenta::Texto) => 2,
-                    _ => 0,
-                };
+                let k = App::cor_da(self.aba().and_then(|a| a.ferramenta));
                 self.cores[k] = c;
                 if k == 2 && self.uso.is_some() {
                     self.campo.set_text_color(cor(CORES[c].1));

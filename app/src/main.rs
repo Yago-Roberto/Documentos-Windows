@@ -6,6 +6,7 @@
 mod aba;
 mod autoteste;
 mod bancada;
+mod comentar;
 mod folhas;
 mod medir;
 mod janela;

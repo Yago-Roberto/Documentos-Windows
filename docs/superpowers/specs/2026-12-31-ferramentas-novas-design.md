@@ -6,7 +6,7 @@ Aprovado pelo desenho "Ferramentas novas". O programa tinha poucas ferramentas p
 
 1. Barra em grupos e grupo **Páginas** (feito).
 2. **Medir**: distância, perímetro e área, com escala, prender nas linhas, lista e CSV (feito).
-3. **Comentar** completo: sublinhar, riscar, nota, formas e a lista de comentários.
+3. **Comentar** completo: sublinhar, riscar, nota, formas e a lista de comentários (feito).
 4. **Criar PDF**, **Limpar dados ocultos** e a tela Ferramentas nova.
 5. **Comparar versões**: o que mudou entre dois PDFs.
 6. **Marca-d'água, cabeçalho e rodapé**.
@@ -33,6 +33,15 @@ Aprovado pelo desenho "Ferramentas novas". O programa tinha poucas ferramentas p
 - Na primeira medida o programa pergunta a escala: medir na escala errada engana sem ninguém perceber.
 - A escala vem de uma lista, digitada ou tirada de uma distância conhecida. Trocar a escala pergunta se refaz as medidas que já existem.
 - Prender leva o ponto ao canto ou à linha mais perto. Só funciona em desenho vetorial, não em digitalizado.
+
+## Comentar
+
+- Marcar, sublinhar e riscar: arrastar sobre o texto. Cada ferramenta lembra da própria cor.
+- Nota: um clique prende o ícone na página, e o texto fica guardado nele. Clicar fora guarda; Esc desiste.
+- Formas: retângulo, elipse, linha e seta. Shift deixa os lados iguais ou a linha reta.
+- Tocar numa anotação mostra o que está escrito nela, com Comentar ou Editar e Excluir.
+- Lista à direita com tudo que foi anotado, menos as medidas. Abre pelo botão Comentários, ou sozinha se o documento já chega comentado. Só aparece com 900 de largura ou mais.
+- O que é gravado são anotações comuns do PDF.
 
 ## Abas
 
